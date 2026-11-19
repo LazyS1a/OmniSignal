@@ -229,7 +229,7 @@ def test_second_service_does_not_recover_a_still_running_request(prepared):
     assert provider.calls == 1 and service.configuration()["used"] == 1
 
 
-def test_input_larger_than_four_mib_is_not_uploaded(prepared):
+def test_tampered_source_is_not_uploaded(prepared):
     store, asset = prepared
     provider = FakeProvider()
     service = AnalysisService(store, provider)
@@ -239,6 +239,35 @@ def test_input_larger_than_four_mib_is_not_uploaded(prepared):
     job = service.run_pending()
     assert job["status"] == "failed" and not job["charged"]
     assert provider.calls == 0
+
+
+def test_large_valid_original_is_analyzed_via_small_derivative(prepared):
+    import hashlib
+    store,_=prepared
+    raw=io.BytesIO()
+    Image.new('RGB',(1600,1600),'green').save(raw,'PNG',compress_level=0)
+    original=raw.getvalue()
+    assert 4*1024*1024<len(original)<10*1024*1024
+    asset=store.import_asset({'title':'large synthetic','source_url':'https://example.invalid/large'},original)
+    asset=store.review(asset['id'],{'expected_revision':1,'permissions':{'analysis':'allowed','display':'unknown','export':'unknown'},'permission_note':'synthetic fixture'},'admin','admin')
+    provider=FakeProvider();service=AnalysisService(store,provider)
+    service.enqueue(asset['id'],asset['revision'],'admin')
+    job=service.run_pending()
+    assert job['status']=='completed' and provider.calls==1 and job['charged']
+    assert len(provider.image)<=1024*1024
+    with Image.open(io.BytesIO(provider.image)) as im:
+        assert im.format=='JPEG' and max(im.size)<=1024
+    preserved=(store.images/asset['image_file']).read_bytes()
+    assert preserved==original and hashlib.sha256(preserved).hexdigest()==asset['sha256']
+
+
+def test_source_above_ingestion_limit_never_calls_provider(prepared):
+    store,asset=prepared;provider=FakeProvider();service=AnalysisService(store,provider)
+    service.enqueue(asset['id'],asset['revision'],'admin')
+    (store.images/asset['image_file']).write_bytes(b'x'*(10*1024*1024+1))
+    job=service.run_pending()
+    assert job['status']=='failed' and not job['charged'] and provider.calls==0
+    assert '10 MiB' in job['reason']
 
 
 def test_http_provider_sends_only_selected_context_and_safely_bounds_errors():

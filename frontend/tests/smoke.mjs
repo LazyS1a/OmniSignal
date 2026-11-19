@@ -73,7 +73,7 @@ draw.text((40,60),'SYNTHETIC UI TEST - NOT A REAL AD',fill='#34452a')
 draw.rectangle((60,170,540,640),outline='#667c49',width=3)
 image.save(root/'synthetic-ui-test.png')
 uvicorn.run(create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTEND']),host='127.0.0.1',port=int(os.environ['SMOKE_PORT']),log_level='error')`;
-  server = spawn(python, ['-c', code], { cwd: repository, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, PYTHONPATH: path.join(repository, 'src'), SMOKE_ROOT: temporary, SMOKE_FRONTEND: path.join(frontend, 'dist'), SMOKE_PORT: String(port), SMOKE_USERNAME: username, SMOKE_PASSWORD: password, SMOKE_VIEWER_PASSWORD: viewerPassword, OMNISIGNAL_WORKBENCH_USERS_FILE: path.join(temporary, 'users.json'), OMNISIGNAL_WORKBENCH_MODEL_API_KEY: '', OMNISIGNAL_WORKBENCH_MODEL: '', OMNISIGNAL_WORKBENCH_MODEL_DAILY_REQUEST_LIMIT: '0', OMNISIGNAL_WORKBENCH_SECURE_COOKIE: 'false', OMNISIGNAL_KNOWLEDGE_SIGNING_KEY_FILE: '', OMNISIGNAL_PREPARATION_DIR: '', OMNISIGNAL_WORKBENCH_WORKER: 'false' } });
+  server = spawn(python, ['-c', code], { cwd: repository, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, PYTHONPATH: path.join(repository, 'src'), SMOKE_ROOT: temporary, SMOKE_FRONTEND: path.join(frontend, 'dist'), SMOKE_PORT: String(port), SMOKE_USERNAME: username, SMOKE_PASSWORD: password, SMOKE_VIEWER_PASSWORD: viewerPassword, OMNISIGNAL_WORKBENCH_USERS_FILE: path.join(temporary, 'users.json'), OMNISIGNAL_WORKBENCH_MODEL_API_KEY: '', OMNISIGNAL_WORKBENCH_MODEL: '', OMNISIGNAL_WORKBENCH_MODEL_DAILY_REQUEST_LIMIT: '0', OMNISIGNAL_WORKBENCH_SECURE_COOKIE: 'false', OMNISIGNAL_KNOWLEDGE_SIGNING_KEY_FILE: '', OMNISIGNAL_PREPARATION_DIR: '', OMNISIGNAL_WORKBENCH_WORKER: 'false', OMNISIGNAL_WORKBENCH_VALIDATED_SOURCE_IDS: 'pexels', OMNISIGNAL_WORKBENCH_PUBLIC_HTML_SOURCE_IDS: '', OMNISIGNAL_PEXELS_API_KEY: '', OMNISIGNAL_PEXELS_API_KEY_FILE: '' } });
   server.once('error', () => failures.push('Python process failed to start. Check SMOKE_PYTHON.'));
   // Do not print process stderr: environment-owned paths or provider details may be sensitive.
   server.stderr.on('data', () => {});
@@ -85,9 +85,56 @@ uvicorn.run(create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTE
  const pageErrors = [];
  page.on('pageerror', e => pageErrors.push(e.message));
  await login(page, username, password, base);
+ await page.locator('summary').filter({ hasText: '生产积压' }).click();
+ await page.locator('.backlog-grid strong').first().filter({ hasText: /\d|待核验/ }).waitFor();
+ check(await page.locator('.backlog-grid > div').count() === 8, 'backlog-eight-distinct-stages');
+ check(await page.locator('.backlog').innerText().then(t => t.includes('未排队素材') && t.includes('单次快照不能证明')), 'backlog-unknown-and-snapshot-boundaries');
+ if (ownedServer) {
+  check(await page.locator('.backlog-age').innerText().then(t => t.includes('当前没有排队中的分析任务')), 'backlog-empty-queue-age');
+  await page.route('**/workbench/api/backlog', async route => {
+   const response = await route.fetch();
+   const data = await response.json();
+   data.analysis_queue_age = { count: 4, measured_count: 2, invalid_timestamp_count: 1, future_timestamp_count: 1, oldest_seconds: 90000, median_seconds: 45000, p95_seconds: 90000, over_24h_count: 1, basis: '合成队龄展示，不自动判失败或重试。' };
+   await route.fulfill({ response, json: data });
+  });
+  await page.locator('.backlog').getByRole('button', { name: '刷新', exact: true }).click();
+  await page.locator('.backlog-age').filter({ hasText: '25 小时 0 分钟' }).waitFor();
+  check(await page.locator('.backlog-age').innerText().then(t => t.includes('中位数 12 小时 30 分钟') && t.includes('时间缺失或无效 1 项') && t.includes('时间在未来 1 项')), 'backlog-age-partial-measurement-visible');
+  await page.unroute('**/workbench/api/backlog');
+ }
+ await page.locator('summary').filter({ hasText: '生产积压' }).click();
  if (ownedServer) {
   await page.getByRole('heading', { name: '第一张好广告，还在路上。', exact: true }).waitFor();
   checks.push('real-empty-state');
+ }
+ if (ownedServer) {
+  await page.getByRole('button', { name: '运行控制', exact: true }).click();
+  await page.getByRole('heading', { name: '运行控制中心', exact: true }).waitFor();
+  await page.locator('.ops-stage').first().waitFor();
+  check(await page.locator('.ops-stage').count() === 8, 'operations-eight-stage-boundaries');
+  check(await page.getByRole('button', { name: '安全暂停新任务' }).isDisabled(), 'operations-reason-required');
+  const resource = page.getByRole('region', { name: '资源调度', exact: true });
+  const mode = resource.getByLabel('运行模式');
+  await mode.waitFor();
+  const initialMode = await mode.inputValue();
+  await mode.selectOption(initialMode === 'resource_saver' ? 'balanced' : 'resource_saver');
+  await resource.getByLabel('操作原因').fill('编辑中的原因');
+  const heldMode = await mode.inputValue();
+  await page.locator('.ops-heading').getByRole('button', { name: '刷新状态' }).click();
+  check(await mode.inputValue() === heldMode && await resource.getByLabel('操作原因').inputValue() === '编辑中的原因', 'operations-refresh-preserves-unsaved-resource-draft');
+  await resource.getByRole('button', { name: '重新读取配置' }).click();
+  await resource.getByText('已重新读取当前配置。').waitFor();
+  check(await mode.inputValue() === initialMode && await resource.getByLabel('操作原因').inputValue() === '', 'explicit-resource-reload-restores-server-values');
+  await page.locator('.ops-control').getByLabel('操作原因', { exact: true }).fill('合成验收：暂停新任务');
+  await page.getByRole('button', { name: '安全暂停新任务' }).click();
+  await page.getByRole('status').filter({ hasText: '设置已保存' }).waitFor();
+  check(await page.getByRole('button', { name: '恢复新任务', exact: true }).count() === 3, 'operations-pause-persisted-three-gates');
+  check(await page.locator('.ops-stage').first().innerText().then(t => t.includes('正在暂停') && t.includes('尚未确认')), 'operations-no-false-pause-confirmation');
+  await page.screenshot({ path: path.join(results, '09-operations.png'), fullPage: true });
+  const ops = await page.evaluate(async () => (await fetch('/workbench/api/operations')).json());
+  await page.evaluate(async revision => { const session = await (await fetch('/workbench/api/session')).json(); const response = await fetch('/workbench/api/operations', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf_token }, body: JSON.stringify({ changes: { collection: false, analysis: false, release: false }, expected_revision: revision, reason: '合成验收结束' }) }); if (!response.ok) throw new Error('synthetic resume failed'); }, ops.config.revision);
+
+  await page.getByRole('button', { name: '素材库', exact: true }).click();
  }
  await page.screenshot({ path: path.join(results, '01-library.png'), fullPage: true });
  const image = process.env.SMOKE_IMAGE_FILE || path.join(temporary, 'synthetic-ui-test.png');
@@ -221,23 +268,42 @@ uvicorn.run(create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTE
   // Read-only response fixture tests the model provenance label only. It does
   // not persist an AI review, call a model, or claim provider acceptance.
   const automatedRoute = `${base}/workbench/api/assets/${reference.id}`;
+  let sharedFixturePublished = true;
   await page.route(automatedRoute, async route => {
    check(route.request().method() === 'GET', 'automated-provenance-fixture-is-read-only');
    const response = await route.fetch();
    const data = await response.json();
    data.reviewed_analysis = { ...data.reviewed_analysis, provenance: 'model_automated_review', model_version: 'synthetic-ui-model' };
+   data.publication_status = sharedFixturePublished ? undefined : 'published';
+   data.publication_target = { kind: 'library', library_id: 'synthetic-library', label: 'DeepFlare 公司灵感库', status: sharedFixturePublished ? 'published' : 'not_published', version: sharedFixturePublished ? 'synthetic-library-release' : undefined, has_published_history: sharedFixturePublished, receipt_status: 'unconfirmed' };
    await route.fulfill({ response, json: data });
   });
   await page.getByRole('heading', { name: title, exact: true }).click();
   modal = page.getByRole('dialog');
   await modal.locator('summary').filter({ hasText: '自动 AI 复核的设计分析' }).click();
-  check(await modal.getByText('AI 已复核 · 待人工确认', { exact: true }).isVisible() && await modal.getByText(/自动 AI 复核（synthetic-ui-model），未经人工逐项复核/).isVisible(), 'automated-origin-title-and-body-never-claim-human-review');
+  check(await modal.getByText('AI 已初审 · 当前版本', { exact: true }).isVisible() && await modal.getByText(/自动 AI 复核（synthetic-ui-model），未经人工逐项复核/).isVisible(), 'automated-origin-title-and-body-never-claim-human-review');
   check(await modal.locator('summary').filter({ hasText: '人工审阅的设计分析' }).count() === 0 && !await modal.getByRole('checkbox', { name: '我已逐项核对摘要、设计分析与依据类型，确认本次保存为人工审核版', exact: true }).isChecked(), 'automatic-review-does-not-preconfirm-human-review');
+  check(await modal.getByText(/当前目标：DeepFlare 公司灵感库 · 交付版本 synthetic-library-release/).isVisible(), 'shared-target-and-version-visible-without-source-publication-marker');
+  check(await modal.getByRole('button', { name: '撤回发布', exact: true }).isVisible(), 'shared-only-delivery-can-use-withdraw-action');
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  sharedFixturePublished = false;
+  await page.getByRole('heading', { name: title, exact: true }).click();
+  modal = page.getByRole('dialog');
+  await modal.getByText('等待共享库出包', { exact: true }).waitFor();
+  check(await modal.getByText('等待共享库出包', { exact: true }).isVisible(), 'old-private-delivery-not-labelled-as-shared-publication');
   await modal.getByRole('button', { name: '关闭', exact: true }).click();
   await page.unroute(automatedRoute);
  }
 
  await page.getByRole('button', { name: '采集', exact: true }).click();
+ await page.getByRole('heading', { name: '来源运行状态', exact: true }).waitFor();
+ const pinterestOperations = page.locator('[data-source-id="pinterest"]');
+ await pinterestOperations.waitFor();
+ check(await pinterestOperations.getByText('尚未创建正式采集计划', {exact:true}).isVisible(), 'source-with-no-plan-not-labelled-as-running');
+ check(await pinterestOperations.getByText('0 个 / 0 个启用', {exact:true}).isVisible(), 'source-plan-count-derived-from-server');
+ check(await pinterestOperations.getByText('浏览器会话未配置', {exact:true}).isVisible(), 'missing-browser-session-is-explicit');
+ check(await page.getByText('计划、会话和实际入池分别显示。单图人工验证不代表持续采集可用。', {exact:true}).isVisible(), 'single-image-proof-not-continuous-availability');
+ check(await page.locator('.source-overview').getByText('已验证',{exact:true}).count()===0,'no-static-verified-source-badge');
  await page.getByRole('button', { name: '创建采集计划', exact: true }).click();
  const planTitle = `合成测试计划 · 暂停不联网 ${title.slice(-8)}`;
  await page.getByRole('textbox', { name: '计划名称', exact: true }).fill(planTitle);
@@ -245,6 +311,27 @@ uvicorn.run(create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTE
  const plan = page.locator('article').filter({ has: page.getByRole('heading', { name: planTitle, exact: true }) });
  await plan.waitFor();
  check(await plan.getByRole('button', { name: '运行', exact: true }).isDisabled(), 'new-plan-remains-paused-no-network');
+ if (ownedServer) {
+  await page.getByRole('button', { name: '创建采集计划', exact: true }).click();
+  check(await page.locator('input[name="query"]').count() === 0, 'photo-query-hidden-for-non-pexels-sources');
+  await page.getByRole('combobox', { name: '采集来源', exact: true }).selectOption('pexels');
+  await page.locator('input[name="query"]').waitFor();
+  await page.getByRole('combobox', { name: '采集来源', exact: true }).selectOption('bpando');
+  check(await page.locator('input[name="query"]').count() === 0, 'switching-source-removes-photo-query');
+  await page.getByRole('combobox', { name: '采集来源', exact: true }).selectOption('pexels');
+  const photoPlanTitle = `Pexels 合成暂停计划 ${title.slice(-8)}`;
+  await page.getByRole('textbox', { name: '计划名称', exact: true }).fill(photoPlanTitle);
+  await page.locator('input[name="query"]').fill('packaging design');
+  const createdResponse = page.waitForResponse(response => response.url().endsWith('/workbench/api/plans') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: '创建计划', exact: true }).click();
+  const created = await createdResponse;
+  check(created.status() === 201, 'pexels-query-post-accepted-by-real-api');
+  const createdPlan = await created.json();
+  check(createdPlan.query === 'packaging design' && createdPlan.enabled === false && createdPlan.budget.used === 0 && createdPlan.last_run === null, 'pexels-query-persisted-paused-zero-requests');
+  const photoCard = page.locator('article').filter({ has: page.getByRole('heading', { name: photoPlanTitle, exact: true }) });
+  await photoCard.waitFor();
+  check(await photoCard.getByRole('button', { name: '运行', exact: true }).isDisabled(), 'pexels-plan-cannot-run-without-worker-and-key');
+ }
  await page.screenshot({ path: path.join(results, '03-plans.png'), fullPage: true });
  await page.getByRole('button', { name: '设置', exact: true }).click();
  await page.getByRole('heading', { name: '工作台设置', exact: true }).waitFor();

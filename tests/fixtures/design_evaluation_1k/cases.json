@@ -1,0 +1,508 @@
+{
+  "schema_version": "design-evaluation-fixture-1",
+  "mode": "synthetic_offline",
+  "cases": [
+    {
+      "question_id": "Q01",
+      "focus": [
+        "classification",
+        "evidence",
+        "project_completeness"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q01.png",
+          "sha256": "bbf5c1c51bbe8144660c9d1c1a154299eb455efc6718ca277996408aaaf6a92d",
+          "asset_id": "synthetic-Q010",
+          "revision": 1
+        },
+        {
+          "file": "Q01-detail.png",
+          "sha256": "60abda954177952263950bc83ccd9b30b1818d9007a7b0dd81b2935d63cf9544",
+          "asset_id": "synthetic-Q011",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q01",
+      "case_id": "synthetic-case-Q01",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [
+            "food-beverage"
+          ],
+          "medium": [
+            "packaging"
+          ],
+          "task": []
+        }
+      },
+      "expected_shape": {
+        "industry": "valid_shape",
+        "medium": "valid_shape",
+        "task": "empty"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 2,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q02",
+      "focus": [
+        "classification",
+        "evidence"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q02.png",
+          "sha256": "1d28c5e800b69bc8d778cd87089000e4bcc80a268ef2040d6e1bc734f70ac3ef",
+          "asset_id": "synthetic-Q020",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q02",
+      "case_id": "synthetic-case-Q02",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [],
+          "medium": [
+            "poster"
+          ],
+          "task": [
+            "campaign"
+          ]
+        }
+      },
+      "expected_shape": {
+        "industry": "empty",
+        "medium": "valid_shape",
+        "task": "valid_shape"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q03",
+      "focus": [
+        "classification",
+        "evidence"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q03.png",
+          "sha256": "27aa87b900e36952249862ddb46113b51bb67a01807faee7da3386cb503084c4",
+          "asset_id": "synthetic-Q030",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q03",
+      "case_id": "synthetic-case-Q03",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [],
+          "medium": [
+            "identity"
+          ],
+          "task": [
+            "rebrand"
+          ]
+        }
+      },
+      "expected_shape": {
+        "industry": "empty",
+        "medium": "valid_shape",
+        "task": "valid_shape"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q04",
+      "focus": [
+        "classification",
+        "evidence"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q04.png",
+          "sha256": "dea9982432bf63491f4914dc619c7730a6f1e89fdeacb8e41eb6762f54424e5d",
+          "asset_id": "synthetic-Q040",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q04",
+      "case_id": "synthetic-case-Q04",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [
+            "culture"
+          ],
+          "medium": [
+            "editorial"
+          ],
+          "task": []
+        }
+      },
+      "expected_shape": {
+        "industry": "valid_shape",
+        "medium": "valid_shape",
+        "task": "empty"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q05",
+      "focus": [
+        "classification",
+        "evidence"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q05.png",
+          "sha256": "59ba7282876ff63d8cf02c1999334a50e23b7687e6e81c547831e60f2978e050",
+          "asset_id": "synthetic-Q050",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q05",
+      "case_id": "synthetic-case-Q05",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [
+            "food-beverage"
+          ],
+          "medium": [
+            "packaging"
+          ],
+          "task": []
+        }
+      },
+      "expected_shape": {
+        "industry": "valid_shape",
+        "medium": "valid_shape",
+        "task": "empty"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q06",
+      "focus": [
+        "classification",
+        "evidence"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q06.png",
+          "sha256": "a8ee852c49a11d436596c811536a5ca33f2d31457aa877fb6d2883a04efcdca7",
+          "asset_id": "synthetic-Q060",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q06",
+      "case_id": "synthetic-case-Q06",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [
+            "food-beverage"
+          ],
+          "medium": [
+            "packaging"
+          ],
+          "task": []
+        }
+      },
+      "expected_shape": {
+        "industry": "valid_shape",
+        "medium": "valid_shape",
+        "task": "empty"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q07",
+      "focus": [
+        "classification",
+        "evidence"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q07.png",
+          "sha256": "b7fa55f0eb3f6b629183b6efa75491be94524b13b8e364b6b33f6f2dc74a7c8f",
+          "asset_id": "synthetic-Q070",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q07",
+      "case_id": "synthetic-case-Q07",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [],
+          "medium": [],
+          "task_tags": []
+        }
+      },
+      "expected_shape": {
+        "industry": "empty",
+        "medium": "empty",
+        "task": "missing"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q08",
+      "focus": [
+        "classification",
+        "evidence",
+        "project_completeness"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q08.png",
+          "sha256": "3ae95c338b6770795da3d0c396931c6cafd03303aab7327a7f1ba91d3ed31c83",
+          "asset_id": "synthetic-Q080",
+          "revision": 1
+        },
+        {
+          "file": "Q08-detail.png",
+          "sha256": "7ee32cdc0f07c57df86107bcf92752f60b8acf627bf224e328c6a5aff7695942",
+          "asset_id": "synthetic-Q081",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q08",
+      "case_id": "synthetic-case-Q08",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [
+            "food-beverage"
+          ],
+          "medium": [
+            "packaging"
+          ],
+          "task": []
+        }
+      },
+      "expected_shape": {
+        "industry": "valid_shape",
+        "medium": "valid_shape",
+        "task": "empty"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": 3,
+        "acquired_count": 2,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q09",
+      "focus": [
+        "classification",
+        "evidence",
+        "project_completeness"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q01.png",
+          "sha256": "bbf5c1c51bbe8144660c9d1c1a154299eb455efc6718ca277996408aaaf6a92d",
+          "asset_id": "synthetic-Q09-distinct-project",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q09",
+      "case_id": "synthetic-case-Q09",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [
+            "food-beverage"
+          ],
+          "medium": [
+            "packaging"
+          ],
+          "task": []
+        }
+      },
+      "expected_shape": {
+        "industry": "valid_shape",
+        "medium": "valid_shape",
+        "task": "empty"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": null,
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    },
+    {
+      "question_id": "Q10",
+      "focus": [
+        "classification",
+        "evidence",
+        "retrieval_usability"
+      ],
+      "synthetic": true,
+      "images": [
+        {
+          "file": "Q10.png",
+          "sha256": "24bfbaa1d0c3d7c8c0b6feafe3390bb1be4830f6285ce95f7c44ef7a63b1ce0f",
+          "asset_id": "synthetic-Q100",
+          "revision": 1
+        }
+      ],
+      "job_id": "synthetic-job-Q10",
+      "case_id": "synthetic-case-Q10",
+      "case_revision": 1,
+      "taxonomy": {
+        "tags": {
+          "industry": [
+            "food-beverage"
+          ],
+          "medium": [
+            "packaging"
+          ],
+          "task": []
+        }
+      },
+      "expected_shape": {
+        "industry": "valid_shape",
+        "medium": "valid_shape",
+        "task": "empty"
+      },
+      "human_scores": null,
+      "live_retrieval_result": null,
+      "project_observation": {
+        "coverage_state": "partial",
+        "expected_count": null,
+        "acquired_count": 1,
+        "business_accepted": null
+      },
+      "retrieval_observation": {
+        "query": "高端极简包装参考",
+        "returned_case_ids": null,
+        "image_sha_verified": null,
+        "human_relevance_score": null
+      }
+    }
+  ]
+}

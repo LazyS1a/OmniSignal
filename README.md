@@ -2,6 +2,8 @@
 
 **以图片为中心的广告素材工作台：采集、逐图审核、整理和签名交付。**
 
+2026-11-19 工作台版已接入可恢复的本机备份、统一的模型结果校验和按登录会话隔离的看板刷新。参见[版本说明](docs/worklog-20261119-integrated-workbench-release.md)和[备份恢复指南](docs/workbench-backup-recovery.md)。外部采集执行器通过 `--base` 或 `OMNI_BASE` 指定自己的工作台，默认使用本机地址。
+
 这是原 OmniSignal 的独立变体，分支为 `variant/ad-workbench`。`main` 保留通用采集与数据管理方向。本变体已经实现首版工作流；模型真实效果、广告相关性样本评测与下游现场同步尚需各自配置和验收，不用界面演示代替这些结果。
 
 [运行与部署说明](docs/ad-workbench-operations.md) · [产品与重构方案](docs/omni-ad-workbench-plan-v1.md) · [原版 OmniSignal](https://github.com/LazyS1a/OmniSignal/tree/main)

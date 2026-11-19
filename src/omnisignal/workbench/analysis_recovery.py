@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 
 from omnisignal.knowledge.release import _lock
+from .filesystem_paths import sha256_file
 from .analysis import ANALYSIS_PROJECTION_FIELDS, MAX_IMAGE_BYTES, _result, analysis_input_binding, job_matches_asset
 from .store import Conflict, Store, asset_row_consistent, encode, require
 
@@ -74,7 +75,7 @@ def _candidate(store, db, baseline, asset_id, baseline_sha):
     image_path = store.images / asset["image_file"]
     require(image_path.parent.resolve() == store.images.resolve() and image_path.is_file()
             and not image_path.is_symlink() and image_path.stat().st_size <= MAX_IMAGE_BYTES
-            and hashlib.sha256(image_path.read_bytes()).hexdigest() == asset["sha256"], "image_binding_changed")
+            and sha256_file(image_path) == asset["sha256"], "image_binding_changed")
     suggestion = None
     if job["status"] == "completed":
         suggestion = json.loads(job["suggestion"])
@@ -105,7 +106,7 @@ def recover_analysis_projections(store, baseline_path, asset_ids, *, apply=False
     baseline_path = Path(baseline_path)
     require(baseline_path.is_file() and not baseline_path.is_symlink()
             and baseline_path.resolve() != store.path.resolve(), "frozen_backup_required")
-    baseline_sha = hashlib.sha256(baseline_path.read_bytes()).hexdigest()
+    baseline_sha = sha256_file(baseline_path)
     with _lock(store.root / ".analysis-worker") if apply else nullcontext():
         baseline = sqlite3.connect(baseline_path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
         baseline.row_factory = sqlite3.Row
@@ -140,7 +141,7 @@ def recover_analysis_projections(store, baseline_path, asset_ids, *, apply=False
                     return {**plan, "plan_sha256": expected_plan_sha256, "applied": False, "already_recovered": True}
                 require(isinstance(expected_plan_sha256, str) and expected_plan_sha256 == plan_sha, "recovery_plan_changed")
                 require(len(eligible) == len(items), "recovery_selection_contains_blocked_items")
-                require(hashlib.sha256(baseline_path.read_bytes()).hexdigest() == baseline_sha, "backup_changed")
+                require(sha256_file(baseline_path) == baseline_sha, "backup_changed")
                 for evidence, (row, asset, job, suggestion) in eligible:
                     asset["revision"] = row["revision"]
                     if suggestion is not None:

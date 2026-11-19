@@ -11,9 +11,12 @@ from pathlib import Path
 import sqlite3
 import time
 from urllib.parse import urlsplit
+import unicodedata
 import uuid
 
-from PIL import Image, ImageOps
+from PIL import Image
+
+from .filesystem_paths import sha256_file
 
 
 class Conflict(ValueError):
@@ -82,6 +85,12 @@ def sources():
         {"id": "manual", "label": "手工导入", "category": "manual", "verified": True,
          "description": "导入已有素材，保留来源并人工确认分类与用途。", "requires_credentials": False},
     ]
+    from .source_adapters import source_catalog
+    from .source_readiness import source_readiness
+    for item in source_catalog():
+        readiness = source_readiness(item["id"])
+        item.update(verified=readiness["verified"], readiness=readiness)
+        result.append(item)
     return result
 
 
@@ -108,26 +117,46 @@ class Store:
                     used INTEGER NOT NULL, PRIMARY KEY(plan_id,day));
                 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, entity TEXT NOT NULL,
                     actor TEXT NOT NULL, action TEXT NOT NULL, at TEXT NOT NULL, details TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS audit_collector_import_entity ON audit(entity)
+                    WHERE actor='collector' AND action='import';
+                CREATE INDEX IF NOT EXISTS acquisition_content_rank ON assets(
+                    json_extract(document,'$.sha256'),julianday(created_at),id)
+                    WHERE json_extract(document,'$.sha256') IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, actor TEXT NOT NULL,
                     role TEXT NOT NULL, csrf TEXT NOT NULL, expires REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS login_attempts(key TEXT PRIMARY KEY, count INTEGER, since REAL);
                 CREATE TABLE IF NOT EXISTS releases(version TEXT PRIMARY KEY, document TEXT NOT NULL,
                     created_at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS local_collection_imports(
+                    run_id TEXT NOT NULL, image_sha TEXT NOT NULL, source_id TEXT NOT NULL,
+                    asset_id TEXT NOT NULL, created INTEGER NOT NULL, at TEXT NOT NULL,
+                    PRIMARY KEY(run_id,image_sha));
             """)
             if "credential_fingerprint" not in {row[1] for row in db.execute("PRAGMA table_info(sessions)")}:
                 db.execute("ALTER TABLE sessions ADD COLUMN credential_fingerprint TEXT NOT NULL DEFAULT ''")
+            from . import project_cases, collection_tasks, case_qualification
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            project_cases.initialize_schema(db)
+            collection_tasks.initialize_schema(db)
+            case_qualification.initialize_schema(db)
         if recover_publications:
             self.recover_withdrawals()
 
     def recover_withdrawals(self, publication_root=None):
         """Signed revocations survive a crash before the editorial DB commit."""
         from omnisignal.knowledge.release import _withdrawn, KnowledgeError
+        from omnisignal.knowledge.scope import envelope_recipient
+        from .library_publication import publication_targets
         published = Path(publication_root or os.getenv("OMNISIGNAL_KNOWLEDGE_DIR", str(self.root / "published")))
-        if not (published / "withdrawals").exists():
-            return
         try:
-            withdrawn = _withdrawn(published)
+            withdrawn = set()
+            for target, recipient in publication_targets(published):
+                for path in (target / "withdrawals").glob("*.json"):
+                    require(not path.is_symlink() and envelope_recipient(json.loads(path.read_text(encoding="utf-8"))) == recipient,
+                            "withdrawal_recipient_mismatch")
+                withdrawn.update(_withdrawn(target))
         except (KnowledgeError, OSError, ValueError):
             raise Conflict("签名撤回目录不可读取，暂停打开工作台以避免重新显示已撤回素材") from None
         if not withdrawn:
@@ -161,27 +190,42 @@ class Store:
         db.execute("INSERT INTO audit(entity,actor,action,at,details) VALUES(?,?,?,?,?)",
                    (entity, actor, action, stamp(), encode(details or {})))
 
-    def import_asset(self, meta: dict, content: bytes, actor="operator", *, deduplicate_images=False):
+    def import_asset(self, meta: dict, content: bytes, actor="operator", *, deduplicate_images=False,
+                     collection_lease=None, collection_task=None, collection_plan=None):
+        from .acquisition import LOCAL_COLLECTION_SOURCES, progress_in_transaction, source_budget
+        require(isinstance(meta.get("source_id", "manual"), str) and 0 < len(meta.get("source_id", "manual")) <= 100,
+                "来源标识无效")
+        collected = actor == "collector" or meta.get("source_id") in LOCAL_COLLECTION_SOURCES
+        deduplicate_images = deduplicate_images or meta.get("source_id") in LOCAL_COLLECTION_SOURCES
         require(0 < len(content) <= 10 * 1024 * 1024, "图片应小于 10 MiB")
         require(isinstance(meta.get("title"), str) and 0 < len(meta["title"].strip()) <= 500, "请填写不超过 500 字的标题")
         source_url = public_url(meta.get("source_url"))
         require(all(isinstance(meta.get(k, ""), str) and len(meta.get(k, "")) <= n for k, n in
                     (("brand", 200), ("description", 20000), ("project_id", 256), ("source_image_url", 4096))), "素材字段过长或无效")
+        from omnisignal.knowledge.resource_control import image_slot, estimate_decode_bytes, ResourceBlocked
+        from omnisignal.knowledge.image_derivatives import thumbnail_jpeg
         try:
-            with Image.open(io.BytesIO(content)) as image:
-                require(image.format in {"PNG", "JPEG", "WEBP"} and not getattr(image, "is_animated", False), "首版支持静态 PNG、JPEG 和 WebP")
-                require(32 <= image.width <= 16000 and 32 <= image.height <= 16000 and image.width * image.height <= 40_000_000, "图片尺寸不在支持范围内")
-                width, height, kind = image.width, image.height, image.format
-                image.verify()
-            with Image.open(io.BytesIO(content)) as image:
-                thumb = ImageOps.exif_transpose(image).convert("RGB")
-                thumb.thumbnail((640, 640))
-                output = io.BytesIO()
-                thumb.save(output, "JPEG", quality=82)
-        except Conflict:
+            with Image.open(io.BytesIO(content)) as header:
+                require(header.format in {'PNG', 'JPEG', 'WEBP'} and not getattr(header, 'is_animated', False), '首版支持静态 PNG、JPEG 和 WebP')
+                require(32 <= header.width <= 16000 and 32 <= header.height <= 16000 and header.width * header.height <= 40_000_000, '图片尺寸不在支持范围内')
+                decode_budget = estimate_decode_bytes(header.width, header.height)
+        except (ResourceBlocked, Conflict):
             raise
         except Exception:
             raise Conflict("无法读取图片，请检查文件是否完整") from None
+        with image_slot(self.root, 'storage', required_bytes=decode_budget, wait_seconds=2):
+            try:
+                with Image.open(io.BytesIO(content)) as image:
+                    require(image.format in {"PNG", "JPEG", "WEBP"} and not getattr(image, "is_animated", False), "首版支持静态 PNG、JPEG 和 WebP")
+                    require(32 <= image.width <= 16000 and 32 <= image.height <= 16000 and image.width * image.height <= 40_000_000, "图片尺寸不在支持范围内")
+                    width, height, kind = image.width, image.height, image.format
+                    image.verify()
+                with Image.open(io.BytesIO(content)) as image:
+                    thumbnail = thumbnail_jpeg(image, (640, 640), quality=82)
+            except (Conflict, ResourceBlocked):
+                raise
+            except Exception:
+                raise Conflict("无法读取图片，请检查文件是否完整") from None
         sha = hashlib.sha256(content).hexdigest()
         asset_id = hashlib.sha256((sha + "\n" + source_url + "\n" + meta.get("project_id", "")).encode()).hexdigest()[:32]
         extension = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[kind]
@@ -199,22 +243,84 @@ class Store:
                  "thumbnail_file": thumb_path.name, "status": "pending", "purposes": list(dict.fromkeys(purposes)),
                  "kind": "uncertain", "reason": "待人工核对广告相关性", "description": meta.get("description", ""),
                  "ocr_text": "", "permissions": {k: "unknown" for k in ("display", "analysis", "export")},
-                 "permission_note": "", "revision": 1, "created_at": stamp(),
+                 "permission_note": "", "revision": 1,
+                 "created_at": datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(),
                  "legacy": meta.get("legacy"), "analysis_status": "not_analyzed"}
+        evidence = meta.get("collection_evidence")
+        if evidence is not None:
+            require(isinstance(evidence, dict) and set(evidence) <= {
+                "basis", "verification", "native_id", "declared_width", "declared_height", "dimension_basis",
+                "identity_basis", "canonical_status", "source_id", "project_id", "page_url", "image_sha256",
+                "image_url_sha256", "observed_at", "collector_version"}, "采集证据字段无效")
+            require(len(encode(evidence)) <= 2000, "采集证据字段过长")
+            asset["collection_evidence"] = evidence
+        from .project_identity import describe_import
+        from .project_cases import link_import
+        descriptor = describe_import(meta, sha)
+        if descriptor is not None:
+            asset["project_manifest"] = descriptor["manifest"]
+        require(collection_task is None or collection_lease is not None or collection_plan is not None, "collection_task_requires_source_lease")
+        require(collection_task is None or (isinstance(collection_task, dict)
+                and set(collection_task) == {"task_id", "generation", "token"}), "invalid_collection_task_context")
+        require(collection_plan is None or (collection_lease is None and collection_task is not None
+                and actor == "collector" and isinstance(collection_plan, dict)
+                and set(collection_plan) == {"plan_id", "run_id"}), "invalid_collection_plan_context")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            task_owner = None
+            if collection_plan is not None:
+                from . import collection_tasks
+                task_owner = {"kind": "plan_run", "source_id": asset["source_id"],
+                              "plan_id": collection_plan["plan_id"], "run_id": collection_plan["run_id"], "actor": actor}
+                collection_tasks._active_owner(db, task_owner, self.clock())
+                task = collection_tasks.get_task(db, collection_task["task_id"], task_owner)
+                require(task["project_id"] == meta.get("project_id"), "collection_task_project_mismatch")
+            if collection_lease is not None:
+                from . import local_agent
+                lease_state = local_agent.validate_lease(self, db, asset["source_id"], collection_lease, actor)
+                local_agent.check_import_limit(db, asset["source_id"], lease_state, collection_lease, sha)
+                if collection_task is not None:
+                    from . import collection_tasks
+                    require(isinstance(collection_task, dict) and set(collection_task) == {"task_id", "generation", "token"}, "invalid_collection_task_context")
+                    task_owner = {"kind": "source_lease", "source_id": asset["source_id"],
+                                  "run_id": collection_lease["run_id"], "actor": actor}
+                    task = collection_tasks.get_task(db, collection_task["task_id"], task_owner)
+                    require(task["project_id"] == meta.get("project_id"), "collection_task_project_mismatch")
+            def relationships_and_task(saved, created):
+                if descriptor is not None:
+                    link_import(db, saved, descriptor, at=asset["created_at"])
+                if collection_task is not None:
+                    collection_tasks.commit_import(db, collection_task, task_owner, asset_id=saved["id"],
+                                                   image_sha=sha, created=created, at=self.clock())
             existing = db.execute("SELECT document FROM assets WHERE id=?", (asset_id,)).fetchone()
             if not existing and deduplicate_images:
                 existing = db.execute("SELECT document FROM assets WHERE json_extract(document,'$.sha256')=? LIMIT 1", (sha,)).fetchone()
             if existing:
-                return {**json.loads(existing[0]), "created": False}
-            for path, data in ((image_path, content), (thumb_path, output.getvalue())):
+                if collection_lease is not None:
+                    local_agent.record_import(self, db, asset["source_id"], collection_lease,
+                                              sha, json.loads(existing[0])["id"], False)
+                saved = json.loads(existing[0])
+                relationships_and_task(saved, False)
+                return {**saved, "created": False}
+            known_content = db.execute("SELECT 1 FROM assets WHERE json_extract(document,'$.sha256')=? LIMIT 1", (sha,)).fetchone()
+            if collected and not known_content:
+                from .quota_admission import import_budget, SOURCES as QUOTA_SOURCES
+                budget = (import_budget(self, db, asset["source_id"],
+                          task_id=collection_task["task_id"] if collection_task is not None else None)
+                          if asset["source_id"] in QUOTA_SOURCES else
+                          source_budget(self, asset["source_id"], totals=progress_in_transaction(self, db)))
+                require(budget["allowed_remaining"] is None or budget["allowed_remaining"] > 0,
+                        "collection_quota_exhausted")
+            for path, data in ((image_path, content), (thumb_path, thumbnail)):
                 if not path.exists():
                     temporary = path.with_name(uuid.uuid4().hex + ".tmp")
                     temporary.write_bytes(data)
                     temporary.replace(path)
             db.execute("INSERT INTO assets VALUES(?,?,?,?,?)", (asset_id, encode(asset), "pending", 1, asset["created_at"]))
             self.audit(db, asset_id, actor, "import", {"source_id": asset["source_id"], "legacy": asset["legacy"]})
+            if collection_lease is not None:
+                local_agent.record_import(self, db, asset["source_id"], collection_lease, sha, asset_id, True)
+            relationships_and_task(asset, True)
         return {**asset, "created": True}
 
     def asset(self, asset_id):
@@ -227,10 +333,11 @@ class Store:
                 "SELECT actor,action,at,details FROM audit WHERE entity=? ORDER BY id DESC LIMIT 100", (asset_id,))]
             return describe_review(result, db)
 
-    def list_assets(self, status="accepted", q="", purpose="", page=1, page_size=24):
+    def list_assets(self, status="accepted", q="", purpose="", page=1, page_size=24, processing_group=""):
         from .review import describe_review
         require(status in {"accepted", "pending", "supplemental", "excluded", "all"}, "素材状态无效")
         require(purpose in {"", "brand", "conversion"}, "广告分类无效")
+        require(processing_group in {"", "waiting_analysis", "technical_failure", "quality_issue", "unclassified", "stale", "ready", "published"}, "处理分组无效")
         where, args = [], []
         if status != "all":
             where.append("status=?"); args.append(status)
@@ -242,6 +349,19 @@ class Store:
             where.append("EXISTS(SELECT 1 FROM json_each(assets.document,'$.purposes') WHERE value=?)"); args.append(purpose)
         condition = " WHERE " + " AND ".join(where) if where else ""
         with self.db() as db:
+            if processing_group:
+                # Derive freshness/quality before pagination. Filtering a page in
+                # the browser would hide matching items on subsequent pages.
+                matches = []
+                total = 0
+                start = (page - 1) * page_size
+                for row in db.execute("SELECT * FROM assets" + condition + " ORDER BY created_at DESC,id", args):
+                    item = describe_review(asset_from_row(row), db)
+                    if item.get("processing_group") == processing_group:
+                        if start <= total < start + page_size:
+                            matches.append(item)
+                        total += 1
+                return {"items": matches, "total": total, "page": page, "page_size": page_size}
             total = db.execute("SELECT count(*) FROM assets" + condition, args).fetchone()[0]
             rows = db.execute("SELECT * FROM assets" + condition + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?", (*args, page_size, (page-1)*page_size))
             return {"items": [describe_review(asset_from_row(r), db) for r in rows], "total": total, "page": page, "page_size": page_size}
@@ -277,10 +397,13 @@ class Store:
             # Require the explicit signed withdrawal flow before reducing access.
             if item["status"] != "accepted" or any(item["permissions"].get(k) != "allowed" for k in ("display", "export")):
                 from omnisignal.knowledge.release import materialize_release, KnowledgeError
+                from .library_publication import publication_targets
                 published = Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR", str(self.root / "published")))
-                if (published / "latest.json").exists():
+                for target, _recipient in publication_targets(published):
+                    if not (target / "latest.json").exists():
+                        continue
                     try:
-                        active = materialize_release(published)
+                        active = materialize_release(target)
                     except (KnowledgeError, OSError):
                         raise Conflict("无法核验已发布状态，暂不能降低权限；请检查发布目录") from None
                     require(asset_id not in active, "该素材已有签名发布版本，请先执行永久撤回，再变更状态或降低展示/导出权限")
@@ -291,7 +414,7 @@ class Store:
                 require(image_path.parent.resolve() == self.images.resolve() and image_path.is_file()
                         and not image_path.is_symlink() and image_path.stat().st_size <= 10 * 1024 * 1024,
                         "审核图片路径或大小无效")
-                require(hashlib.sha256(image_path.read_bytes()).hexdigest() == item["sha256"], "图片内容已变化，请重新导入并审核")
+                require(sha256_file(image_path) == item["sha256"], "图片内容已变化，请重新导入并审核")
             if "reviewed_analysis" in body:
                 item["reviewed_analysis"] = bind_reviewed_analysis(db, item, body["reviewed_analysis"], actor, item["revision"] + 1)
             if "reviewed_taxonomy" in body:
@@ -325,6 +448,16 @@ class Store:
         require(type(limit) is int and 1 <= limit <= 500, "每日请求上限应为 1–500 次")
         plan = {"id":uuid.uuid4().hex, "name":name.strip(), "source_id":source["id"], "interval_hours":hours,
                 "request_limit":limit, "created_at":stamp()}
+        if source["id"] == "pexels":
+            query = body.get("query", "")
+            require(isinstance(query, str) and 1 <= len(query.strip()) <= 200, "请填写 Pexels 图片搜索词（不超过 200 字）")
+            plan["query"] = query.strip()
+        elif source["id"] == "pinterest" and "query" in body:
+            query = body["query"]
+            require(isinstance(query, str) and 1 <= len(query.strip()) <= 200
+                    and not any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in query),
+                    "Pinterest 搜索词应为 1–200 字，且不含控制字符；留空时请省略此字段")
+            plan["query"] = query.strip()
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             require(db.execute("SELECT count(*) FROM plans").fetchone()[0] < 20, "试点最多创建 20 个计划")
@@ -353,6 +486,10 @@ class Store:
                     "label":"今日请求预算已用完" if exhausted else "配置就绪",
                     "reasons":["次日 UTC 预算重置后可继续"] if exhausted else [],
                     "connection":"not_checked" if not last else "last_run_available"}
+                from .source_readiness import source_readiness
+                source_state = source_readiness(item["source_id"])
+                if source_state["state"] != "ready":
+                    item["readiness"] = {**source_state, "label": source_state["reasons"][0], "connection": "not_ready"}
                 row_counts = db.execute("SELECT status,count(*) FROM assets WHERE json_extract(document,'$.source_id')=? GROUP BY status",(item["source_id"],)).fetchall()
                 counter = dict(row_counts)
                 item["counts"] = {"fetched":sum(counter.values()), "accepted":counter.get("accepted",0), "scope":"source"}
@@ -370,6 +507,10 @@ class Store:
             if action == "check":
                 self.audit(db,plan_id,actor,"configuration_check",{"network_request":False})
             else:
+                if action in {"resume", "run"}:
+                    from .source_readiness import source_readiness
+                    readiness = source_readiness(json.loads(row["document"])["source_id"])
+                    require(readiness["state"] == "ready", "；".join(readiness["reasons"]))
                 require(action != "run" or row["enabled"], "计划已暂停，请先恢复")
                 require(action != "run" or not row["active_run"], "此计划已有运行中的任务")
                 enabled = 0 if action == "pause" else 1
@@ -385,6 +526,12 @@ class Store:
             if not row or not row["enabled"] or row["active_run"] or (not force and row["next_run"] > self.clock()):
                 return None
             plan = json.loads(row["document"])
+            from .resource_execution import claim_allowed
+            from .collection import cloud_plan_recovery_pending
+            active = db.execute("SELECT COUNT(*) FROM runs WHERE status='running'").fetchone()[0]
+            if not claim_allowed(self, 'collection', 'cloud', db, active=active,
+                                 recovery=cloud_plan_recovery_pending(self, {**plan, 'id': plan_id})):
+                return None
             usage = db.execute("SELECT used FROM usage WHERE plan_id=? AND day=?",(plan_id,self.day())).fetchone()
             if usage and usage[0] >= plan["request_limit"]:
                 return None

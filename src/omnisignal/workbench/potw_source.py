@@ -14,9 +14,10 @@ from __future__ import annotations
 import re
 from urllib.parse import urljoin, urlsplit
 
-from lxml import etree, html
+from lxml import html
 
 from omnisignal.knowledge.design_sources import canonical_url
+from .sitemap import sitemap_records
 
 # Listing = the paginated archive. Page 1 is the site root; page N>1 lives at
 # /packages/page/N/. Verified: 676 pages, ~33 projects each.
@@ -232,16 +233,10 @@ def sitemap_entries(document: bytes | str) -> list[tuple[str, str]]:
     Jetpack serves plain XML with a default namespace, so locators are resolved
     by local-name rather than by a hard-coded prefix.
     """
-    root = etree.fromstring(document.encode("utf-8") if isinstance(document, str) else document)
     entries: list[tuple[str, str]] = []
-    for node in root.xpath("//*[local-name()='url'] | //*[local-name()='sitemap']"):
-        loc = node.findtext("{*}loc") or node.findtext("loc")
-        lastmod = node.findtext("{*}lastmod") or node.findtext("lastmod")
-        if not loc:
-            continue
-        loc = loc.strip()
+    for loc, lastmod in sitemap_records(document):
         if loc.startswith("http://"):
             # Jetpack emits http:// in sitemaps; the site only serves https.
             loc = "https://" + loc[len("http://"):]
-        entries.append((loc, (lastmod or "").strip()))
+        entries.append((loc, lastmod))
     return entries

@@ -193,7 +193,12 @@ def test_crash_after_signature_replays_same_batch_before_new_arrivals(setup, mon
         return audit(db, entity, actor, action, details)
     monkeypatch.setattr(store, "audit", crash)
     with pytest.raises(RuntimeError): auto.tick()
-    release_id = read_latest(store.root / "published")["release_id"]
+    # A caught commit failure restores current, while immutable signatures
+    # retain the frozen batch identity for recovery before later arrivals.
+    assert read_latest(store.root / "published") is None
+    signed = list((store.root / "published" / "releases").iterdir())
+    assert len(signed) == 1
+    release_id = signed[0].name
     assert store.asset(first["id"]).get("publication_status") != "published"
     monkeypatch.setattr(store, "audit", audit)
     second = asset(store, 1, publish=True, analysis="allowed")
@@ -202,6 +207,8 @@ def test_crash_after_signature_replays_same_batch_before_new_arrivals(setup, mon
     result = auto.tick()
     assert result["published"] == 1 and result["releases"][0]["version"] == release_id
     assert len(list((store.root / "published" / "releases").iterdir())) == 1
+    assert read_latest(store.root / "published")["release_id"] == release_id
+    assert set(materialize_release(store.root / "published")) == {first["id"]}
     assert store.asset(second["id"]).get("publication_status") != "published"
     assert auto.tick()["published"] == 1
     assert auto.status()["today"]["published"] == 2
@@ -327,3 +334,23 @@ def test_current_qwen_requires_strict_taxonomy_and_malformed_json_is_single_bill
         with pytest.raises(AnalysisFailure) as failed:
             provider.analyze({"id": "synthetic", "title": "合成"}, b"synthetic-only")
         assert failed.value.code == expected_code and len(calls) == 1
+
+def test_publication_resource_blocked_preserves_asset_and_no_model_retry(setup, monkeypatch):
+    import omnisignal.workbench.auto_editorial as editorial
+    from omnisignal.knowledge.release import KnowledgeError
+    store, analysis, auto, provider, _ = setup
+    item, _ = complete(store, analysis, auto, asset(store, publish=True))
+    before = {}
+    calls = provider.calls
+    def blocked(*args, **kwargs):
+        before.update(store.asset(item['id']))
+        raise KnowledgeError('image validation resource_blocked')
+    monkeypatch.setattr(editorial, 'publish_store_assets', blocked)
+    result = auto.tick()
+    assert result['blocked_reasons']['publication_resource_blocked'] == 1
+    assert not result['blocked_reasons'].get('publication_blocked')
+    assert result['published'] == 0
+    after = store.asset(item['id'])
+    assert after['status'] == before['status'] and after['revision'] == before['revision']
+    assert provider.calls == calls
+    assert read_latest(store.root/'published') is None

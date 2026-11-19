@@ -1,33 +1,19 @@
 """Local setup and backup tools; secret values are written only to private files."""
 from __future__ import annotations
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import shutil
-import sqlite3
 import tempfile
 
 from .auth import password_hash
+from . import backup_snapshot
+from .backup_snapshot import backup
+from .filesystem_paths import filesystem_path as _filesystem_path, sha256_file
 from .store import Store
-
-
-def _filesystem_path(value):
-    """Use extended Windows paths only for local file I/O.
-
-    Snapshots keep ordinary relative POSIX names in their manifest. Prefixing
-    all three roots consistently also preserves containment/link checks; a
-    Windows MAX_PATH limit must not silently omit nested signed image files.
-    """
-    path = os.path.abspath(os.fspath(value))
-    if os.name == "nt" and not path.startswith("\\\\?\\"):
-        if path.startswith("\\\\.\\"):
-            raise ValueError("备份不支持设备路径")
-        path = "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
-    return Path(path).resolve()
 
 
 def _copy_private_file(source, destination):
@@ -62,37 +48,7 @@ def initialize(root, username, role):
     return credential
 
 
-def backup(root, destination):
-    store=Store(_filesystem_path(root))
-    target=_filesystem_path(destination)
-    published=_filesystem_path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published")))
-    if target.exists() or target.is_relative_to(store.root) or target.is_relative_to(published):
-        raise ValueError("备份目标必须是工作台目录之外的新目录")
-    target.mkdir(parents=True,mode=0o700)
-    with store.db() as source:
-        with sqlite3.connect(target/"workbench.sqlite3") as dest:
-            source.backup(dest)
-    # Images are content-addressed and immutable. Later imports cannot change the
-    # bytes referenced by the database snapshot; unused copied files are harmless.
-    shutil.copytree(store.images,target/"images",copy_function=_copy_private_file)
-    if (store.root/"users.json").exists():
-        _copy_private_file(store.root/"users.json",target/"users.json")
-    if published.is_dir():
-        from omnisignal.knowledge.release import _lock
-        with _lock(published):
-            # Packages and cumulative revocations belong to the recoverable
-            # state. A signing key must never be stored in this directory.
-            for path in published.rglob("*"):
-                if path.is_symlink() or (hasattr(path,"is_junction") and path.is_junction()):
-                    raise ValueError("发布备份不允许链接路径")
-            def ignored(directory,names):
-                return [name for name in names if name.startswith(".")
-                        or (Path(directory).resolve()==published and name not in {"latest.json","releases","withdrawals"})]
-            shutil.copytree(published,target/"published",ignore=ignored,copy_function=_copy_private_file)
-    files={str(p.relative_to(target)).replace("\\","/"):hashlib.sha256(p.read_bytes()).hexdigest()
-           for p in target.rglob("*") if p.is_file()}
-    (target/"manifest.json").write_text(json.dumps({"schema":1,"files":files,"publication_directory":"published"},indent=2),encoding="utf-8")
-    return target
+RESTORED_REASON = "备份恢复后暂停新任务，保留原请求和结果供对账"
 
 
 def restore(source, destination):
@@ -101,7 +57,7 @@ def restore(source, destination):
     if destination.exists():
         raise ValueError("恢复目标必须是新目录；不会覆盖运行中的数据")
     manifest_path=source/"manifest.json"
-    if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size>4*1024*1024:
+    if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size>backup_snapshot.MAX_MANIFEST_BYTES:
         raise ValueError("备份清单无效")
     def pairs(items):
         result={}
@@ -111,13 +67,14 @@ def restore(source, destination):
             result[key]=value
         return result
     manifest=json.loads(manifest_path.read_text(encoding="utf-8"),object_pairs_hook=pairs)
-    if (not isinstance(manifest,dict) or manifest.get("schema")!=1 or not isinstance(manifest.get("files"),dict)
-            or "workbench.sqlite3" not in manifest["files"] or len(manifest["files"])>50000):
+    if (not isinstance(manifest,dict) or manifest.get("schema") not in (1, backup_snapshot.SCHEMA) or not isinstance(manifest.get("files"),dict)
+            or "workbench.sqlite3" not in manifest["files"] or len(manifest["files"])>backup_snapshot.MAX_FILES):
         raise ValueError("备份清单无效")
     files={}
     for name,expected in manifest["files"].items():
         if (not isinstance(name,str) or "\\" in name or ":" in name or not name
                 or any(part in {"", ".", ".."} for part in name.split("/"))
+                or (manifest["schema"] == backup_snapshot.SCHEMA and not backup_snapshot.managed(name))
                 or not isinstance(expected,str) or not re.fullmatch(r"[0-9a-f]{64}",expected)):
             raise ValueError("备份路径或哈希无效")
         path=source.joinpath(*name.split("/"))
@@ -128,9 +85,8 @@ def restore(source, destination):
                 raise ValueError("备份不允许链接路径")
         if not path.resolve().is_relative_to(source) or not path.is_file():
             raise ValueError("备份完整性校验失败")
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream,"sha256").hexdigest()!=expected:
-                raise ValueError("备份完整性校验失败")
+        if sha256_file(path)!=expected:
+            raise ValueError("备份完整性校验失败")
         files[name]=expected
     destination.parent.mkdir(parents=True,exist_ok=True)
     stage=Path(tempfile.mkdtemp(prefix=".omni-restore-",dir=destination.parent))
@@ -141,17 +97,38 @@ def restore(source, destination):
                 raise ValueError("恢复路径越界")
             path.parent.mkdir(parents=True,exist_ok=True)
             _copy_private_file(source.joinpath(*name.split("/")),path)
-            with path.open("rb") as stream:
-                if hashlib.file_digest(stream,"sha256").hexdigest()!=expected:
-                    raise ValueError("备份内容在恢复过程中发生变化")
+            if sha256_file(path)!=expected:
+                raise ValueError("备份内容在恢复过程中发生变化")
+        if manifest["schema"] == backup_snapshot.SCHEMA:
+            backup_snapshot.verify_references(stage, files)
         store=Store(stage,recover_publications=False)
         store.recover_withdrawals(stage/"published")
         with store.db() as db:
             db.execute("DELETE FROM sessions")
             db.execute("UPDATE plans SET enabled=0,active_run=NULL,revision=revision+1")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='analysis_jobs'").fetchone():
-                db.execute("UPDATE analysis_jobs SET status='interrupted',reason='备份恢复后需人工确认再提交，未自动调用模型' WHERE status IN ('queued','running')")
-                db.execute("UPDATE assets SET document=json_set(document,'$.analysis_status','not_analyzed') WHERE json_extract(document,'$.analysis_status')='analyzing'")
+                # A staged paid result must remain eligible for the existing Journal
+                # writer. Never turn it into a terminal interruption on restore.
+                db.execute("CREATE TEMP TABLE restored_journals(id TEXT PRIMARY KEY)")
+                journal = stage / "analysis-journal-v1"
+                db.executemany("INSERT INTO restored_journals VALUES(?)",
+                               ((path.stem,) for path in journal.glob("*.json")))
+                columns = {row[1] for row in db.execute("PRAGMA table_info(analysis_jobs)")}
+                if {"remote_request_id", "remote_job_id"} <= columns:
+                    db.execute("UPDATE analysis_jobs SET status='waiting_remote',reason=? "
+                               "WHERE status='running' AND (remote_request_id IS NOT NULL OR remote_job_id IS NOT NULL) "
+                               "AND id NOT IN (SELECT id FROM restored_journals)", (RESTORED_REASON,))
+                db.execute("UPDATE analysis_jobs SET status='interrupted',reason=? "
+                           "WHERE status IN ('queued','running') AND id NOT IN (SELECT id FROM restored_journals)",
+                           (RESTORED_REASON,))
+                db.execute("UPDATE assets SET document=json_set(document,'$.analysis_status','not_analyzed') "
+                           "WHERE json_extract(document,'$.analysis_status')='analyzing' "
+                           "AND NOT EXISTS(SELECT 1 FROM analysis_jobs j WHERE j.asset_id=assets.id "
+                           "AND j.status IN ('running','waiting_remote'))")
+        from .pipeline_control import PipelineControl, STAGES, read_config
+        with store.db() as db:
+            revision = read_config(db)['revision']
+        PipelineControl(store).update(dict.fromkeys(STAGES, True), revision, "backup-restore", RESTORED_REASON)
         store.recover_runs()
         stage.rename(destination)
     finally:

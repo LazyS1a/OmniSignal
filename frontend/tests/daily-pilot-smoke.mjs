@@ -32,7 +32,7 @@ from omnisignal.workbench.auth import password_hash
 from omnisignal.workbench.app import create_app
 import uvicorn
 root=Path(os.environ['SMOKE_ROOT'])
-(root/'users.json').write_text(json.dumps([{'username':'pilot-viewer','role':'viewer','password_hash':password_hash(os.environ['SMOKE_PASSWORD'])}]),encoding='utf-8')
+(root/'users.json').write_text(json.dumps([{'username':name,'role':'viewer','password_hash':password_hash(os.environ['SMOKE_PASSWORD'])} for name in ('pilot-viewer','second-viewer')]),encoding='utf-8')
 app=create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTEND'])
 def snapshot():
  value=json.loads((root/'snapshot.json').read_text(encoding='utf-8'))
@@ -75,7 +75,7 @@ try {
  await automation.locator('dd').nth(1).filter({hasText:/^0$/}).waitFor();
  check(JSON.stringify(await automation.locator('dd').allTextContents()) === JSON.stringify(['—','0','0','0']), 'automation-shows-real-empty-collection-and-ai-counts');
  check((await automation.textContent()).includes('AI 复核与人工审核分别记录'), 'automatic-review-not-counted-as-human');
- check((await automation.textContent()).includes('展示和同步仍逐批确认'), 'disabled-publication-explains-required-batch-confirmation');
+ check((await automation.textContent()).includes('当前未启用自动发布'), 'disabled-publication-distinguishes-automatic-review-from-publishing');
  const refresh = page.getByRole('button', { name: '刷新每日试运行状态', exact: true });
  await card.getByText('等待今日运行时间', { exact: true }).waitFor();
  check(await card.getByText('周一至周五 · 北京时间 16:00 · 试点至 11月2日', { exact: true }).count() === 1, 'schedule-explicit-shanghai-weekdays-end-date');
@@ -152,6 +152,17 @@ try {
  await page.getByRole('button', { name: '采集', exact: true }).click();
  await card.getByText('等待今日运行时间', { exact: true }).waitFor();
  check(requests.every(r => r.method === 'GET'), 'reload-refresh-and-status-reading-never-post');
+ stage = 'switch-account-without-page-reload';
+ await page.getByRole('button', { name: '账号', exact: true }).click();
+ await page.getByRole('button', { name: '退出登录', exact: true }).click();
+ await fixture(snapshot({ fixture_error: true }));
+ await page.getByRole('textbox', { name: '账号', exact: true }).fill('second-viewer');
+ await page.getByLabel('密码', { exact: true }).fill(secret);
+ await page.getByRole('button', { name: '登录工作台', exact: true }).click();
+ await card.getByRole('alert').waitFor();
+ check(await card.locator('dd').count() === 0 && !(await card.textContent()).includes('上次读取的快照'),
+   'switching-accounts-never-displays-first-session-snapshot');
+ check(requests.every(r => r.method === 'GET' || r.path === '/workbench/api/session'), 'account-switch-only-writes-to-session');
  check(pageErrors === 0, 'zero-browser-runtime-errors');
  await fs.writeFile(path.join(results, 'summary.json'), JSON.stringify({ status: 'passed', checks, fixture: 'isolated-status-only', model_calls: 0, business_writes: 0, state_reads: requests.filter(r => r.path === endpoint).length }, null, 2));
  console.log(`Passed ${checks.length} daily-pilot browser checks. Isolated status fixtures; 0 model calls and 0 business writes.`);

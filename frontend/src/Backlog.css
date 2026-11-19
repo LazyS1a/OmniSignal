@@ -1,0 +1,10 @@
+.backlog { margin: 16px 0; padding: 16px; border: 1px solid #e5e4eb; border-radius: 12px; background: #fff; }
+.backlog summary { cursor: pointer; font-weight: 600; }
+.backlog-head { display: flex; justify-content: space-between; margin: 12px 0; font-size: 12px; }
+.backlog-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }
+.backlog-grid > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.backlog-grid strong { font-size: 20px; }
+.backlog-grid small { color: #6d6a78; line-height: 1.5; }
+.backlog-age { margin-top: 16px; padding-top: 12px; border-top: 1px solid #e5e4eb; }
+.backlog-age p { margin: 8px 0; line-height: 1.6; }
+.backlog-age small { display: block; color: #6d6a78; line-height: 1.6; }

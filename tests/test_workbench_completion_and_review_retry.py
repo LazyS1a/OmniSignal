@@ -97,13 +97,13 @@ def completed(tmp_path, monkeypatch):
 
 def image_failure(monkeypatch, store, item, *, remaining=None):
     target = store.images / item["image_file"]
-    original, calls = Path.read_bytes, []
-    def read(path):
-        if path == target and (remaining is None or len(calls) < remaining):
+    original, calls = Path.open, []
+    def open_file(path, mode="r", *args, **kwargs):
+        if mode == "rb" and path == target and (remaining is None or len(calls) < remaining):
             calls.append(1)
             raise PermissionError(PRIVATE)
-        return original(path)
-    monkeypatch.setattr(Path, "read_bytes", read)
+        return original(path, mode, *args, **kwargs)
+    monkeypatch.setattr(Path, "open", open_file)
     return calls
 
 

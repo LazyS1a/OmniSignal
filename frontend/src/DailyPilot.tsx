@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useStatusQuery } from './statusQueries';
 
 type PilotState = 'disabled' | 'not_started' | 'blocked' | 'before_period' | 'weekend' | 'waiting_window' | 'running' | 'finished' | 'no_eligible' | 'expired_intent' | 'submission_uncertain' | 'ended';
 type Policy = { start_date: string; end_date: string; timezone: string; weekdays: number[]; hour: number; minute: number; target: number; review_target_min: number; review_target_max: number };
@@ -34,35 +34,9 @@ function isSnapshot(value: unknown): value is Snapshot {
 function day(value: string | null | undefined) { return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${Number(value.slice(5, 7))}月${Number(value.slice(8, 10))}日` : '日期待核对'; }
 
 export default function DailyPilot({ revision }: { revision: number }) {
- const [snapshot, setSnapshot] = useState<Snapshot | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(false);
- const active = useRef(false), sequence = useRef(0), pending = useRef<AbortController | null>(null);
- const load = useCallback(async () => {
-  pending.current?.abort();
-  const controller = new AbortController(), id = ++sequence.current;
-  pending.current = controller; setBusy(true); setError(false);
-  const timer = setTimeout(() => controller.abort(), 12000);
-  try {
-   const response = await fetch('/workbench/api/analysis/daily-pilot', { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
-   if (response.status === 401) window.dispatchEvent(new Event('omni:session-expired'));
-   if (!response.ok) throw new Error('read_failed');
-   const value: unknown = await response.json();
-   if (!isSnapshot(value)) throw new Error('invalid_snapshot');
-   if (active.current && id === sequence.current) setSnapshot(value);
-  } catch {
-   if (active.current && id === sequence.current) setError(true);
-  } finally {
-   clearTimeout(timer);
-   if (active.current && id === sequence.current) { pending.current = null; setBusy(false); }
-  }
- }, []);
- useEffect(() => {
-  active.current = true; void load();
-  const refresh = () => { if (document.visibilityState === 'visible' && !pending.current) void load(); };
-  const timer = setInterval(refresh, 30000);
-  document.addEventListener('visibilitychange', refresh);
-  return () => { active.current = false; ++sequence.current; pending.current?.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
- }, [load, revision]);
-
+ const { data: snapshot, isFetching: busy, isError: error, refetch: load } = useStatusQuery<Snapshot>('/analysis/daily-pilot', {
+  revision, interval: 30000, refreshWhenVisible: true, timeoutMs: 12000, valid: isSnapshot,
+ });
  const policy = snapshot?.policy, report = snapshot?.report;
  const attention = !!snapshot?.diagnostic || ['blocked', 'expired_intent', 'submission_uncertain'].includes(snapshot?.state || '') || (!!report && report.failed > 0);
  const label = snapshot ? !snapshot.worker_enabled && snapshot.enabled && snapshot.state !== 'ended' ? '执行器未启动' : snapshot.state === 'finished' && !!report?.failed ? '今日批次已结束 · 有失败' : states[snapshot.state] : '正在读取状态';

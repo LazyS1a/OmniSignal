@@ -57,7 +57,12 @@ class _Candidates(HTMLParser):
         try:
             p = urlsplit(url)
             tokens = {x for _, a in self.stack for x in (a.get("class", "") + " " + a.get("id", "")).lower().split()}
-            if tokens & _NOISE:
+            # Media fallback/placeholder images are not standalone article
+            # images. embed is a void element, so a following sibling img is
+            # deliberately not treated as its child.
+            if any(tag in {"video", "audio", "iframe", "object"} for tag, _ in self.stack):
+                reason = "embedded_media_fallback"
+            elif tokens & _NOISE:
                 reason = "related_or_navigation"
             elif not raw or p.scheme != "https" or p.hostname not in self.hosts or p.username or p.password or p.port not in (None, 443):
                 reason = "outside_image_scope"

@@ -2,27 +2,12 @@
 from __future__ import annotations
 
 from omnisignal.knowledge.taxonomy import TAXONOMY, TAXONOMY_VERSION
+from .suggestion_contract import validated_suggestion_taxonomy
 from .store import Conflict, require, stamp
 
 BOUND_FIELDS = {"schema_version", "taxonomy_version", "asset_id", "revision", "sha256",
                 "reviewed_by", "reviewed_at", "tags", "note"}
 AUTO_FIELDS = {"review_method", "provenance", "source_job_id", "model_version"}
-
-
-def validated_suggestion_taxonomy(payload):
-    """Unknown model labels may be empty; they can never pass reviewed taxonomy."""
-    require(isinstance(payload, dict) and set(payload) == {"tags", "note"}, "模型分类必须且仅包含 tags 和 note")
-    tags, note = payload["tags"], payload["note"]
-    require(isinstance(tags, dict) and set(tags) == set(TAXONOMY), "模型分类分组无效")
-    normalized = {}
-    for group, choices in TAXONOMY.items():
-        values = tags[group]
-        require(isinstance(values, list) and len(values) <= len(choices)
-                and all(isinstance(value, str) and value in choices for value in values)
-                and len(values) == len(set(values)), "模型分类不在当前字典中或包含重复标签")
-        normalized[group] = sorted(values)
-    require(isinstance(note, str) and 0 < len(note.strip()) <= 2000, "模型分类需要逐图依据")
-    return {"tags": normalized, "note": note.strip()}
 
 
 def validated_taxonomy(payload):

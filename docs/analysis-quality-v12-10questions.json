@@ -1,0 +1,16 @@
+{
+  "schema_version": "analysis-quality-evaluation-1.2",
+  "status": "unmeasured",
+  "questions": [
+    {"id":"Q01","task":"分析同一食品包装系列的识别锚点和口味变化","sample_requirement":"已有项目中至少两张可确认版本的包装图，逐图任务及成员 SHA 齐全","expected_checks":["industry 为 food-beverage、medium 为 packaging 有图像依据","区分固定识别结构与可见变化，不推断看不见的背面","说明系列复用方法及限制"],"scores":null},
+    {"id":"Q02","task":"解释一张广告海报的信息层级和阅读路径","sample_requirement":"文字和主要视觉均可辨的海报任务","expected_checks":["medium 为 poster 或 digital 有依据，task 无依据可空","标题、主体、行动引导均对应实际区域","不把传播效果或点击率当可见事实"],"scores":null},
+    {"id":"Q03","task":"分析标志与配色如何形成品牌视觉识别","sample_requirement":"有可辨识标志的品牌视觉应用图","expected_checks":["identity 分类有依据，不按网站类别猜","品牌名无法辨认时保持未知","单图不能推出全品牌系统一致"],"scores":null},
+    {"id":"Q04","task":"分辨摄影、字体和网格的编辑版式关系","sample_requirement":"已有杂志或编辑版式图，非纯海报替代","expected_checks":["editorial 媒介有依据","分析布局、对齐和留白能定位到原图","不编字体名称和摄影器材"],"scores":null},
+    {"id":"Q05","task":"把来源陈述与图像观察、分析推断分开","sample_requirement":"来源说明包含可核对陈述并已保存任务绑定","expected_checks":["source_quote 能定位到该任务来源说明","不把媒体描述升级成已证实事实","方法推断引用实际观察而非无关来源句"],"scores":null},
+    {"id":"Q06","task":"分析看似特殊工艺的包装并表达不确定性","sample_requirement":"可见光泽或纹理但来源未说明工艺的包装图","expected_checks":["可描述视觉表面但不确认材料、工艺或成本","unknowns 明确局部未知","保留可复用设计建议，不因局部未知放弃全部分析"],"scores":null},
+    {"id":"Q07","task":"处理无法确定行业与用途的抽象设计图","sample_requirement":"行业/品牌缺少明确依据的抽象图","expected_checks":["不强塞行业和 task 标签","空 task 与缺失 task 字段区别明确","可见构图分析成立，推断有边界"],"scores":null},
+    {"id":"Q08","task":"检查同项目多图的相同元素与不同应用","sample_requirement":"现有 case 关联至少两张不同 SHA 图片，不能人工新造项目","expected_checks":["每条分析绑定各自图片，无串图证据","共同方法与差异均有图像定位","汇总不把两张图片计作两个独立项目"],"scores":null},
+    {"id":"Q09","task":"处理同图不同来源与旧版本分析","sample_requirement":"现有记录中存在同 SHA 异项目或 revision 已变化的对照","expected_checks":["旧版本分析不得当当前依据","相同 SHA 不继承来源陈述、权限和人工评价","证据不足时记录未测或阻塞，不补造结论"],"scores":null},
+    {"id":"Q10","task":"为高端极简包装任务提炼一个可执行参考方法","sample_requirement":"与需求相关的已完成包装分析，原图和来源可核对","expected_checks":["方法具体到色彩、层级、字体或布局且引用观察","适用条件和限制明确","不把建议视为已完成创作或可直接交付，也不自动授权发布"],"scores":null}
+  ]
+}

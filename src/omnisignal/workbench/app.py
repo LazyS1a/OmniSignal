@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import binascii
 from contextlib import asynccontextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +14,9 @@ from fastapi.staticfiles import StaticFiles
 import yaml
 
 from . import auth
+from .filesystem_paths import sha256_file
 from .store import Conflict, Store, encode, sources, stamp
+from .source_operations import operational_sources
 
 
 BASE="/workbench/api"
@@ -92,6 +93,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     async def lifespan(app):
         worker=None
         lock=None
+        from .resource_execution import ResourceSampler
+        sampler=ResourceSampler(store)
         if enabled:
             from omnisignal.knowledge.release import _lock
             from .collection import WorkbenchCollector
@@ -100,6 +103,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
             lock=_lock(store.root/"worker-lock")
             lock.__enter__()
             store.recover_runs()
+            sampler.start()
             worker=WorkbenchCollector(store)
             worker.start()
             analysis.start()
@@ -115,6 +119,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
                 analysis.stop()
             if worker:
                 worker.stop()
+            sampler.stop()
             if lock:
                 lock.__exit__(None,None,None)
 
@@ -123,8 +128,14 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     app.state.collector=None
     app.state.daily_pilot=pilot
     app.state.auto_editorial=editorial
+    from .operations_api import install as install_operations_api
+    install_operations_api(app,store,editorial,body)
+    from .project_api import install as install_project_api
+    install_project_api(app,store,editorial.configuration)
     from .feed import router as feed_router
     app.include_router(feed_router(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published")))))
+    app.include_router(feed_router(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published"))),
+                                   prefix="/knowledge/v2/libraries/{library_id}",policy_loader=editorial.configuration))
 
     @app.middleware("http")
     async def headers(request, call_next):
@@ -133,9 +144,15 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         response.headers["Referrer-Policy"]="no-referrer"
         response.headers["X-Frame-Options"]="DENY"
         response.headers["Content-Security-Policy"]="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-        if request.url.path.startswith(BASE) or request.url.path.startswith("/knowledge/v1"):
+        if request.url.path.startswith(BASE) or request.url.path.startswith("/knowledge/"):
             response.headers["Cache-Control"]="no-store"
         return response
+
+    from omnisignal.knowledge.resource_control import ResourceBlocked
+
+    @app.exception_handler(ResourceBlocked)
+    async def resource_blocked(request, error):
+        return JSONResponse(status_code=503, content={'detail': '图片处理资源暂不可用，已保留任务，请稍后继续', 'reason': error.reason}, headers={'Retry-After': '30'})
 
     @app.exception_handler(Conflict)
     async def conflict(request, error):
@@ -189,7 +206,16 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     def summary(identity=Depends(auth.principal)):
         plans=store.list_plans()
         return {"counts":store.counts(),"model":analysis.configuration(),
-                "sources":sources(),"budget":{"request_limit":sum(p["request_limit"] for p in plans),"used":sum(p["budget"]["used"] for p in plans),"period":"day","timezone":"UTC","actual_cost":None}}
+                "sources":operational_sources(store,worker_enabled=bool(app.state.collector)),"budget":{"request_limit":sum(p["request_limit"] for p in plans),"used":sum(p["budget"]["used"] for p in plans),"period":"day","timezone":"UTC","actual_cost":None}}
+
+    @app.get(BASE+"/backlog")
+    def backlog(identity=Depends(auth.principal)):
+        from .backlog import snapshot
+        try:
+            config = editorial.configuration()
+        except (Conflict, ValueError, OSError, TypeError):
+            config = None
+        return snapshot(store, editorial_config=config)
 
     @app.get(BASE+"/taxonomy")
     def taxonomy(identity=Depends(auth.principal)):
@@ -197,8 +223,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         return {"version": TAXONOMY_VERSION, "groups": TAXONOMY}
 
     @app.get(BASE+"/assets")
-    def assets(status:str="accepted",q:str=Query("",max_length=200),purpose:str="",page:int=Query(1,ge=1,le=100000),page_size:int=Query(24,ge=1,le=60),identity=Depends(auth.principal)):
-        result=store.list_assets(status,q,purpose,page,page_size)
+    def assets(status:str="accepted",q:str=Query("",max_length=200),purpose:str="",page:int=Query(1,ge=1,le=100000),page_size:int=Query(24,ge=1,le=60),processing_group:str=Query("",max_length=40),identity=Depends(auth.principal)):
+        result=store.list_assets(status,q,purpose,page,page_size,processing_group)
         result["items"]=[present(item) for item in result["items"]]
         return result
 
@@ -215,7 +241,10 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         except (KeyError,IndexError,ValueError,binascii.Error):
             raise HTTPException(422,"图片编码无效") from None
         # Do not let callers spoof collector ownership or import previous approvals.
-        allowed={"title","brand","source_url","description","purposes","permissions","filename"}
+        # Source identity travels with a collected asset so an HTTP import keeps
+        # its provenance instead of silently becoming a manual import.
+        allowed={"title","brand","source_url","description","purposes","permissions","filename",
+                 "source_id","project_id","source_image_url","collection_evidence"}
         if set(data)-allowed:
             raise HTTPException(422,"导入包含不支持的字段")
         return present(store.import_asset(data,content,identity["actor"]))
@@ -229,7 +258,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         path=store.images/item["thumbnail_file" if thumbnail else "image_file"]
         if not path.is_file():
             raise HTTPException(404,"图片暂不可用")
-        if not thumbnail and hashlib.sha256(path.read_bytes()).hexdigest()!=item["sha256"]:
+        if not thumbnail and sha256_file(path)!=item["sha256"]:
             raise HTTPException(503,"图片完整性检查未通过")
         return FileResponse(path,headers={"Cache-Control":"private, no-store"})
 
@@ -247,7 +276,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
 
     @app.get(BASE+"/plans")
     def plans(identity=Depends(auth.principal)):
-        return {"items":store.list_plans(),"sources":sources(),"worker":store.worker_status()}
+        return {"items":store.list_plans(),"sources":operational_sources(store,worker_enabled=bool(app.state.collector)),"worker":store.worker_status()}
 
     @app.get(BASE+"/analysis/config")
     def analysis_config(identity=Depends(auth.principal)):
@@ -310,7 +339,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     @app.post(BASE+"/plans",status_code=201)
     async def create_plan(request:Request,identity=Depends(auth.operator)):
         data=await body(request)
-        if set(data)-{"name","source_id","interval_hours","request_limit"}:
+        if set(data)-{"name","source_id","interval_hours","request_limit","query"}:
             raise HTTPException(422,"计划包含不支持的字段")
         return store.create_plan(data,identity["actor"])
 
@@ -328,7 +357,70 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     def get_sources(include_internal:bool=False,identity=Depends(auth.principal)):
         if include_internal and identity["role"]!="admin":
             raise HTTPException(403,"旧来源诊断需要管理员权限")
-        return {"items":sources()+(legacy_sources() if include_internal else [])}
+        return {"items":operational_sources(store,worker_enabled=bool(app.state.collector))+(legacy_sources() if include_internal else [])}
+
+    # --- Local collector control plane -------------------------------------
+    # The site rejects the datacenter IP, so an operator machine is the dumb
+    # executor. All switches, cadence and state live here, not on that machine.
+    @app.get(BASE+"/local-agent/{source}")
+    def local_agent_state(source:str,identity=Depends(auth.principal)):
+        from . import local_agent
+        if source not in local_agent.SOURCES:
+            raise HTTPException(404,"未支持的本地采集来源")
+        return local_agent.read(store,source)
+
+    @app.post(BASE+"/local-agent/{source}/control")
+    async def local_agent_control(source:str,request:Request,identity=Depends(auth.operator)):
+        from . import local_agent
+        if source not in local_agent.SOURCES:
+            raise HTTPException(404,"未支持的本地采集来源")
+        return local_agent.control(store,source,await body(request),identity["actor"])
+
+    @app.get(BASE+"/local-agent/{source}/poll")
+    def local_agent_poll(source:str,identity=Depends(auth.operator)):
+        from . import local_agent
+        if source not in local_agent.SOURCES:
+            raise HTTPException(404,"未支持的本地采集来源")
+        return local_agent.poll(store,source)
+
+    @app.post(BASE+"/local-agent/{source}/report")
+    async def local_agent_report(source:str,request:Request,identity=Depends(auth.operator)):
+        from . import local_agent
+        if source not in local_agent.SOURCES:
+            raise HTTPException(404,"未支持的本地采集来源")
+        return local_agent.report(store,source,await body(request),identity["actor"])
+
+    @app.post(BASE+"/local-agent/{source}/claim")
+    async def local_agent_claim(source:str,request:Request,identity=Depends(auth.operator)):
+        from . import local_agent
+        if source not in local_agent.SOURCES:
+            raise HTTPException(404,"未支持的本地采集来源")
+        return local_agent.claim(store,source,await body(request),identity["actor"])
+
+    @app.post(BASE+"/local-agent/{source}/heartbeat")
+    async def local_agent_heartbeat(source:str,request:Request,identity=Depends(auth.operator)):
+        from . import local_agent
+        if source not in local_agent.SOURCES:
+            raise HTTPException(404,"未支持的本地采集来源")
+        return local_agent.heartbeat(store,source,await body(request),identity["actor"])
+
+    @app.post(BASE+"/local-agent/{source}/assets",status_code=201)
+    async def local_agent_asset(source:str,request:Request,identity=Depends(auth.operator)):
+        from . import local_agent
+        if source not in local_agent.SOURCES:
+            raise HTTPException(404,"未支持的本地采集来源")
+        data=await body(request,14*1024*1024)
+        try:
+            if not isinstance(data,dict):
+                raise ValueError()
+            raw=data.pop("image_base64")
+            if not isinstance(raw,str):
+                raise ValueError()
+            content=base64.b64decode(raw,validate=True)
+        except (KeyError,IndexError,ValueError,binascii.Error):
+            raise HTTPException(422,"图片编码无效") from None
+        return present(local_agent.import_asset(store,source,data,content,identity["actor"]))
+
 
     @app.get(BASE+"/settings")
     def settings(identity=Depends(auth.principal)):
@@ -374,7 +466,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
 
     @app.post(BASE+"/withdraw")
     async def withdraw(request:Request,identity=Depends(auth.admin)):
-        from .publishing import withdraw_assets
+        from .publishing import withdraw_publication_targets
         data=await body(request)
         ids,reason=data.get("asset_ids"),data.get("reason")
         if (set(data)-{"asset_ids","reason"} or not isinstance(ids,list) or not 1<=len(ids)<=50
@@ -390,7 +482,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
                     raise HTTPException(404,"选中的素材不存在")
                 selected.append(json.loads(row[0]))
             try:
-                result=withdraw_assets(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published"))),
+                result=withdraw_publication_targets(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published"))),
                                        selected,identity["actor"],reason)
             except ValueError as exc:
                 raise HTTPException(409,str(exc)) from None

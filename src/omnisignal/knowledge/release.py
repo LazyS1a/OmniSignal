@@ -23,6 +23,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from PIL import Image
+from .scope import envelope_recipient, validate_library_recipient
 
 MAX_RECORD_BYTES = 1024 * 1024
 MAX_RECORDS = 2000
@@ -94,11 +95,71 @@ def _integer(value: object) -> int:
     return value
 
 
+def _scope(value):
+    try:
+        return envelope_recipient(value)
+    except (TypeError, ValueError) as exc:
+        raise KnowledgeError("invalid signed recipient") from exc
+
+
+def _record_scope(record, recipient):
+    if record.get("op") != "upsert":
+        return
+    case = record["case"]
+    basis = case.get("editorial", {}).get("publication_use_basis")
+    if recipient is None:
+        _require(not isinstance(basis, dict) or basis.get("schema_version") != 2, "library case requires scoped manifest")
+        return
+    _require(isinstance(basis, dict) and type(basis.get("schema_version")) is int
+             and basis["schema_version"] == 2 and basis.get("recipient") == recipient, "case recipient mismatch")
+    _require(set(basis) == {"schema_version", "policy_id", "policy_sha256", "purpose", "authorized_at", "source_id",
+                           "asset_id", "revision", "sha256", "input_binding", "recipient", "authorization_source"},
+             "invalid library use basis")
+    _identifier(basis.get("policy_id")); _identifier(basis.get("source_id"))
+    _require(basis.get("purpose") == "company_internal_inspiration" and basis.get("authorization_source") == "operator_policy"
+             and all(isinstance(basis.get(field), str) and re.fullmatch("[a-f0-9]{64}", basis[field])
+                     for field in ("policy_sha256", "input_binding")), "invalid library use basis")
+    try:
+        _require(isinstance(basis.get("authorized_at"), str)
+                 and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", basis["authorized_at"])
+                 and datetime.fromisoformat(basis["authorized_at"]).tzinfo is not None, "invalid library authorization time")
+    except (TypeError, ValueError) as exc:
+        raise KnowledgeError("invalid library authorization time") from exc
+    _require(basis.get("asset_id") == case["case_id"] and basis.get("revision") == case["revision"]
+             and type(basis.get("revision")) is int
+             and len(case["images"]) == 1 and isinstance(basis.get("sha256"), str)
+             and re.fullmatch("[a-f0-9]{64}", basis["sha256"])
+             and re.fullmatch(r"images/" + basis["sha256"] + r"\.(?:png|jpe?g|webp)", case["images"][0]["path"]),
+             "library case source binding mismatch")
+
+
+def _same_root_scope(root, recipient):
+    for path in [*_release_manifests(root), *_withdrawal_files(root)]:
+        _require(_scope(_load(path)) == recipient, "publication root recipient mismatch")
+
+
 def _relative(value: object) -> str:
     _require(isinstance(value, str) and bool(value) and "\\" not in value and ":" not in value, "invalid relative path")
     path = PurePosixPath(value)
     _require(not path.is_absolute() and all(p not in {"", ".", ".."} for p in value.split("/")), "unsafe relative path")
     return str(path)
+
+
+def _resolved(path: Path) -> Path:
+    """Compare equivalent Win32/extended paths without relaxing containment.
+
+    Concurrent directory creation can make Windows realpath return an extended
+    prefix for just one operand. Normalize only standard drive and UNC forms;
+    arbitrary device namespaces stay distinct and cannot pass a root boundary.
+    """
+    resolved = path.resolve()
+    value = str(resolved)
+    if os.name == "nt":
+        if value.startswith("\\\\?\\UNC\\"):
+            return Path("\\\\" + value[8:])
+        if re.match(r"^\\\\\?\\[A-Za-z]:\\", value):
+            return Path(value[4:])
+    return resolved
 
 
 def _file(root: Path, relative: str) -> Path:
@@ -109,7 +170,7 @@ def _file(root: Path, relative: str) -> Path:
         if part == root.parent:
             break
         _require(not part.is_symlink(), "symlink forbidden")
-    _require(candidate.resolve().is_relative_to(root.resolve()), "path escapes root")
+    _require(_resolved(candidate).is_relative_to(_resolved(root)), "path escapes root")
     return candidate
 
 
@@ -191,7 +252,55 @@ def validate_case(case: dict) -> set[str]:
 
 
 def _image(data: bytes) -> None:
+    from PIL import ImageFile, __version__ as pillow_version
+    from . import decode_success_cache as cache, image_validation
+    from .resource_control import current_root
+    if not cache.enabled():
+        return _image_uncached(data)
+    # Mutable input cannot safely identify the bytes validated and later used.
+    _require(type(data) is bytes and 0 < len(data) <= MAX_IMAGE_BYTES, "image size limit")
+    root = current_root()
+    policy = (cache.POLICY_VERSION, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
+              pillow_version, Image.MAX_IMAGE_PIXELS, ImageFile.LOAD_TRUNCATED_IMAGES,
+              image_validation.enabled(), _image_decode,
+              image_validation.descriptor if image_validation.enabled() else None)
+    key = (digest(data), policy, str(root) if root is not None else None)
+    if cache.contains(key):
+        return
+    _image_uncached(data)
+    # Failed validation or resource admission never becomes a successful entry.
+    cache.remember(key)
+
+
+def _image_uncached(data: bytes) -> None:
+    from . import image_validation
+    from .resource_control import current_root, image_slot, estimate_decode_bytes
+    if image_validation.enabled():
+        image_validation.descriptor(data, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS)
+        return
     _require(0 < len(data) <= MAX_IMAGE_BYTES, "image size limit")
+    root = current_root()
+    if root is not None:
+        # Reading dimensions does not decode the pixel buffer. Validate the
+        # header before estimating memory; hold the shared slot only for decode.
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                _require(image.format in {"JPEG", "PNG", "WEBP"}, "unsupported image format")
+                _require(0 < image.width * image.height <= MAX_IMAGE_PIXELS, "image pixel limit")
+                budget = estimate_decode_bytes(image.width, image.height)
+        except KnowledgeError:
+            raise
+        except Exception as exc:
+            raise KnowledgeError("image header failed") from exc
+        with image_slot(root, 'release', required_bytes=budget):
+            _image_decode(data)
+        return
+    _image_decode(data)
+
+
+def _image_decode(data: bytes) -> None:
+    from . import decode_success_cache as cache
+    cache.note_decode_started()
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -205,6 +314,7 @@ def _image(data: bytes) -> None:
         raise
     except Exception as exc:
         raise KnowledgeError("image decode failed") from exc
+    cache.note_decode_succeeded()
 
 
 def _signed(payload: dict, key: Ed25519PrivateKey, key_id: str) -> dict:
@@ -256,7 +366,7 @@ def verify_release(directory: Path | str, trusted_keys: dict[str, Ed25519PublicK
     directory = Path(directory)
     manifest = _load(_file(directory, "manifest.json"))
     verify_signature(manifest, trusted_keys)
-    _require(type(manifest.get("schema_version")) is int and manifest["schema_version"] == 1, "unsupported schema")
+    recipient = _scope(manifest)
     _identifier(manifest.get("release_id"))
     _integer(manifest.get("sequence"))
     _text(manifest.get("created_at"), "created_at")
@@ -301,6 +411,11 @@ def verify_release(directory: Path | str, trusted_keys: dict[str, Ed25519PublicK
             _require(len(line) <= MAX_RECORD_BYTES + 1, "oversized record")
             record = _decode(line)
             refs |= _record(record)
+            _record_scope(record, recipient)
+            if recipient is not None and record["op"] == "upsert":
+                case = record["case"]
+                hashes = {entry["path"]: entry["sha256"] for entry in files}
+                _require(hashes.get(case["images"][0]["path"]) == case["editorial"]["publication_use_basis"]["sha256"], "library image binding mismatch")
             _require(record["case_id"] not in identities, "duplicate case in release")
             identities.add(record["case_id"])
             records.append(record)
@@ -453,18 +568,44 @@ def materialize_release(root: Path | str, release_id: str | None = None) -> dict
     return cases
 
 
-def publish_release(*, root: Path | str, release_id: str, sequence: int, records: list[dict], asset_root: Path | str, private_key: Ed25519PrivateKey, key_id: str, kind: str = "full", parent_release_id: str | None = None, taxonomy_version: str = "1", created_at: str | None = None) -> dict:
+def release_capacity(records: list[dict], asset_root: Path | str, *, max_package_bytes=None) -> dict:
+    """Unsigned inventory preflight; final staged bytes are checked again below."""
+    limit = MAX_PACKAGE_BYTES if max_package_bytes is None else max_package_bytes
+    _require(type(limit) is int and 0 < limit <= MAX_PACKAGE_BYTES, "invalid package byte budget")
+    _require(isinstance(records, list) and len(records) <= MAX_RECORDS, "invalid records")
+    record_bytes, refs = 0, set()
+    for record in records:
+        refs |= _record(record)
+        length = len(canonical(record))
+        _require(length <= MAX_RECORD_BYTES, "oversized record")
+        record_bytes += length + 1
+        _require(record_bytes <= limit, "package size limit: publication byte budget exceeded")
+    image_bytes = 0
+    for name in sorted(refs):
+        source = _file(Path(asset_root), name)
+        _require(source.is_file() and 0 < source.stat().st_size <= MAX_IMAGE_BYTES, "missing/oversized image")
+        image_bytes += source.stat().st_size
+        _require(record_bytes + image_bytes <= limit, "package size limit: publication byte budget exceeded")
+    return {"records_count": len(records), "record_bytes": record_bytes,
+            "image_bytes": image_bytes, "package_bytes": record_bytes + image_bytes,
+            "max_package_bytes": limit}
+
+
+def publish_release(*, root: Path | str, release_id: str, sequence: int, records: list[dict], asset_root: Path | str, private_key: Ed25519PrivateKey, key_id: str, kind: str = "full", parent_release_id: str | None = None, taxonomy_version: str = "1", created_at: str | None = None, recipient=None, max_package_bytes=None) -> dict:
     root, asset_root = Path(root), Path(asset_root)
     _identifier(release_id)
+    recipient = validate_library_recipient(recipient) if recipient is not None else None
     _integer(sequence)
     _require(kind in {"full", "delta"}, "invalid release kind")
     _require(isinstance(records, list) and len(records) <= MAX_RECORDS, "invalid records")
     refs, ids = set(), set()
     for record in records:
         refs |= _record(record)
+        _record_scope(record, recipient)
         _require(record["case_id"] not in ids, "duplicate case in release")
         ids.add(record["case_id"])
     with _lock(root):
+        _same_root_scope(root, recipient)
         releases = _file(root, "releases")
         releases.mkdir(exist_ok=True)
         target = _file(root, f"releases/{release_id}")
@@ -499,6 +640,7 @@ def publish_release(*, root: Path | str, release_id: str, sequence: int, records
             if historical:
                 previous, _ = historical
                 _require(record["revision"] > previous["revision"] or record == previous, "case revision conflict/rollback")
+        capacity = release_capacity(records, asset_root, max_package_bytes=max_package_bytes)
         stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=root))
         try:
             raw = b"".join(canonical(r) + b"\n" for r in records)
@@ -513,6 +655,10 @@ def publish_release(*, root: Path | str, release_id: str, sequence: int, records
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
             files = [{"path": path.relative_to(stage).as_posix(), "size": path.stat().st_size, "sha256": digest(path.read_bytes())} for path in sorted(stage.rglob("*")) if path.is_file()]
+            # Validate the exact final inventory before invoking the signing key.
+            # Source files may have changed since the early stat-based preflight.
+            _require(sum(entry["size"] for entry in files) <= capacity["max_package_bytes"],
+                     "package size limit: publication byte budget exceeded")
             file_hashes = {entry["path"]: entry["sha256"] for entry in files}
             for record in records:
                 historical = history.get(record["case_id"])
@@ -522,7 +668,14 @@ def publish_release(*, root: Path | str, release_id: str, sequence: int, records
                     previous_hashes = historical[1]
                     current_hashes = {name: file_hashes[name] for name in _record(record)}
                     _require(current_hashes == previous_hashes, "case image evidence changed; increase revision")
-            payload = {"schema_version": 1, "release_id": release_id, "sequence": sequence, "kind": kind, "parent_release_id": parent_release_id, "created_at": created_at or utc_stamp(), "taxonomy_version": taxonomy_version, "records_count": len(records), "files": files}
+            payload = {"schema_version": 2 if recipient is not None else 1, "release_id": release_id, "sequence": sequence, "kind": kind, "parent_release_id": parent_release_id, "created_at": created_at or utc_stamp(), "taxonomy_version": taxonomy_version, "records_count": len(records), "files": files}
+            if recipient is not None:
+                payload["recipient"] = recipient
+            # Ed25519 signatures encode to 88 base64 characters. Check the final
+            # envelope plus _atomic_json's trailing newline, without calling the
+            # key just to discover that the serialized file is one byte too big.
+            _require(len(canonical({**payload, "key_id": _identifier(key_id), "signature": "A" * 88})) + 1 <= MAX_RECORD_BYTES,
+                     "publication manifest exceeds size limit")
             manifest = _signed(payload, private_key, key_id)
             _atomic_json(stage / "manifest.json", manifest)
             verify_release(stage, {key_id: private_key.public_key()})
@@ -534,12 +687,14 @@ def publish_release(*, root: Path | str, release_id: str, sequence: int, records
                 shutil.rmtree(stage)
 
 
-def publish_withdrawals(*, root: Path | str, sequence: int, case_ids: list[str], private_key: Ed25519PrivateKey, key_id: str) -> dict:
+def publish_withdrawals(*, root: Path | str, sequence: int, case_ids: list[str], private_key: Ed25519PrivateKey, key_id: str, recipient=None) -> dict:
     root = Path(root)
+    recipient = validate_library_recipient(recipient) if recipient is not None else None
     _integer(sequence)
     _require(isinstance(case_ids, list) and bool(case_ids) and len(case_ids) <= MAX_RECORDS, "withdrawal cases required")
     ids = sorted({_identifier(case_id) for case_id in case_ids})
     with _lock(root):
+        _same_root_scope(root, recipient)
         directory = _file(root, "withdrawals")
         directory.mkdir(exist_ok=True)
         target = _file(root, f"withdrawals/{sequence}.json")
@@ -555,7 +710,10 @@ def publish_withdrawals(*, root: Path | str, sequence: int, case_ids: list[str],
         previous = [int(p.stem) for p in _withdrawal_files(root)]
         _require(sequence == max(previous, default=0) + 1, "withdrawal sequence must be consecutive")
         cumulative = sorted(_withdrawn(root) | set(ids))
-        payload = _signed({"schema_version": 1, "sequence": sequence, "created_at": utc_stamp(), "case_ids": cumulative}, private_key, key_id)
+        value = {"schema_version": 2 if recipient is not None else 1, "sequence": sequence, "created_at": utc_stamp(), "case_ids": cumulative}
+        if recipient is not None:
+            value["recipient"] = recipient
+        payload = _signed(value, private_key, key_id)
         _require(len(canonical(payload)) <= MAX_RECORD_BYTES, "withdrawal inventory too large")
         _atomic_json(target, payload)
         return payload
@@ -563,7 +721,7 @@ def publish_withdrawals(*, root: Path | str, sequence: int, case_ids: list[str],
 
 def load_private_key(path: Path | str, root: Path | str) -> Ed25519PrivateKey:
     path, root = Path(path), Path(root)
-    _require(not path.resolve().is_relative_to(root.resolve()), "signing private key must be outside publication root")
+    _require(not _resolved(path).is_relative_to(_resolved(root)), "signing private key must be outside publication root")
     _require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 16384, "invalid private key file")
     key = serialization.load_pem_private_key(path.read_bytes(), password=None)
     _require(isinstance(key, Ed25519PrivateKey), "Ed25519 key required")

@@ -72,7 +72,7 @@ uv run python -m omnisignal.workbench backup --root data/ad-workbench --destinat
 uv run python -m omnisignal.workbench restore --root backups/ad-workbench-snapshot --destination data/ad-workbench-restored
 ```
 
-备份包含工作台数据库、图片、本地账号散列文件与配置指向的发布包/永久撤回记录；**签名私钥和外部账号文件需要单独备份**。发布内容统一恢复到新目录下的 `published/`，切换前应核对 `OMNISIGNAL_KNOWLEDGE_DIR`，避免继续指向旧外置目录。恢复只允许新目录，校验备份 hash 后复制，全部计划暂停，原会话失效。切换前先验证恢复库，再调整服务数据挂载；原库保留用于回退。
+格式 2 覆盖本机工作台数据库、图片、已暂存的分析结果、默认采集暂存目录，以及发布卷中的签名版本和永久撤回记录。复制期间检测到源数据变化时，命令报错并保留原库，待写入稳定后可重新备份。旧版清单仍可恢复。发布内容统一恢复到新目录下的 `published/`，切换前核对 `OMNISIGNAL_KNOWLEDGE_DIR`。恢复会撤销旧会话并暂停新任务领取。签名私钥、外部账号配置和其他机器上的采集暂存需独立保管。完整覆盖范围与恢复核对见[工作台本机备份与隔离恢复](workbench-backup-recovery.md)。
 
 ## 浏览器回归
 
