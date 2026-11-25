@@ -106,6 +106,11 @@ def test_medium_filter_counts_current_reviews_before_pagination(setup):
     assert {i["title"] for p in pages for i in p["items"]} == {first["title"], "red"}
     assert pages[2]["items"] == []
     assert store.list_assets(q="red", medium="packaging")["total"] == 1
+    assert store.list_assets(industry="food-beverage", task="series")["total"] == 2
+    assert store.list_assets(medium="packaging", industry="food-beverage", task="launch")["total"] == 0
+    assert store.list_assets(q="red", medium="packaging", industry="food-beverage", task="series")["total"] == 1
+    with pytest.raises(Conflict, match="设计任务分类无效"):
+        store.list_assets(task="packaging")
     assert store.list_assets(medium="poster")["total"] == 0
     assert store.list_assets()["total"] == 3
     with pytest.raises(Conflict, match="媒介分类无效"):

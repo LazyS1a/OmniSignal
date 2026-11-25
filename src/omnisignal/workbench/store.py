@@ -333,13 +333,14 @@ class Store:
                 "SELECT actor,action,at,details FROM audit WHERE entity=? ORDER BY id DESC LIMIT 100", (asset_id,))]
             return describe_review(result, db)
 
-    def list_assets(self, status="accepted", q="", purpose="", page=1, page_size=24, processing_group="", *, medium=""):
+    def list_assets(self, status="accepted", q="", purpose="", page=1, page_size=24, processing_group="", *, medium="", industry="", task=""):
         from omnisignal.knowledge.taxonomy import TAXONOMY
         from .review import describe_review
         from .taxonomy import taxonomy_status
         require(status in {"accepted", "pending", "supplemental", "excluded", "all"}, "素材状态无效")
         require(purpose in {"", "brand", "conversion"}, "广告分类无效")
-        require(not medium or medium in TAXONOMY["medium"], "媒介分类无效")
+        filters = {"medium": medium, "industry": industry, "task": task}
+        has_taxonomy_filter = any(filters.values())
         require(processing_group in {"", "waiting_analysis", "technical_failure", "quality_issue", "unclassified", "stale", "ready", "published"}, "处理分组无效")
         where, args = [], []
         if status != "all":
@@ -350,12 +351,14 @@ class Store:
             args.extend([term] * 3)
         if purpose:
             where.append("EXISTS(SELECT 1 FROM json_each(assets.document,'$.purposes') WHERE value=?)"); args.append(purpose)
-        if medium:
-            where.append("EXISTS(SELECT 1 FROM json_each(assets.document,'$.reviewed_taxonomy.tags.medium') WHERE value=?)")
-            args.append(medium)
+        for group, tag in filters.items():
+            if tag:
+                require(tag in TAXONOMY[group], {"medium": "媒介分类无效", "industry": "行业分类无效", "task": "设计任务分类无效"}[group])
+                where.append("EXISTS(SELECT 1 FROM json_each(assets.document, ?) WHERE value=?)")
+                args.extend((f"$.reviewed_taxonomy.tags.{group}", tag))
         condition = " WHERE " + " AND ".join(where) if where else ""
         with self.db() as db:
-            if processing_group or medium:
+            if processing_group or has_taxonomy_filter:
                 # Derive freshness/quality before pagination. Filtering a page in
                 # the browser would hide matching items on subsequent pages.
                 matches = []
@@ -363,7 +366,7 @@ class Store:
                 start = (page - 1) * page_size
                 for row in db.execute("SELECT * FROM assets" + condition + " ORDER BY created_at DESC,id", args):
                     item = asset_from_row(row)
-                    if medium and taxonomy_status(item) != "current":
+                    if has_taxonomy_filter and taxonomy_status(item) != "current":
                         continue
                     if processing_group:
                         item = describe_review(item, db)

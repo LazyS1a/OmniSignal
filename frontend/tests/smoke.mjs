@@ -233,6 +233,16 @@ uvicorn.run(create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTE
   const labelsOnCard = page.locator('.asset-card').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).locator('.asset-classification');
   await labelsOnCard.getByText('包装', { exact: true }).waitFor();
   await labelsOnCard.getByText('食品饮料', { exact: true }).waitFor();
+  await labelsOnCard.getByText('系列扩展', { exact: true }).waitFor();
+  const moreFilters = page.locator('details.extra-filters');
+  await moreFilters.locator('summary').click();
+  await moreFilters.getByLabel('行业').selectOption('food-beverage');
+  await moreFilters.getByLabel('设计任务').selectOption('launch');
+  await page.getByRole('heading', { name: '没有符合条件的素材' }).waitFor();
+  await moreFilters.getByLabel('设计任务').selectOption('series');
+  await labelsOnCard.getByText('系列扩展', { exact: true }).waitFor();
+  await moreFilters.locator('summary').click();
+  check((await moreFilters.locator('summary').innerText()).includes('系列扩展'), 'combined-filters-remain-visible-when-collapsed');
   check(await mediaFilters.getByRole('button', { name: '包装', exact: true }).getAttribute('aria-pressed') === 'true', 'home-medium-filter-and-reviewed-card-labels');
   await page.locator('.medium-filter').scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(results, 'home-classification.png') });

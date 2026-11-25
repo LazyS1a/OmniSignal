@@ -20,3 +20,10 @@
 .asset-classification span { border-radius: 5px; padding: 3px 7px; font-size: 12px; line-height: 1.4; }
 .classification-medium { color: #334d32; background: #e8f0e2; }
 .classification-industry { color: #5c5038; background: #f4eedf; }
+.classification-task { color: #3c4d71; background: #eaf0f9; }
+.extra-filters { margin: 0 0 16px; font-size: 13px; }
+.extra-filters summary { width: fit-content; max-width: 100%; cursor: pointer; color: #42543b; }
+.extra-filters summary span { margin-left: 8px; font-weight: 500; }
+.extra-filter-fields { display: flex; flex-wrap: wrap; gap: 12px 20px; margin-top: 12px; }
+.extra-filter-fields label { display: flex; align-items: center; gap: 8px; }
+.extra-filter-fields select { padding: 5px 8px; min-height: 32px; }
