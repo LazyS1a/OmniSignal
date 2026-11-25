@@ -1,0 +1,22 @@
+.medium-filter, .asset-classification {
+ display: flex;
+ align-items: center;
+ flex-wrap: wrap;
+ gap: 6px;
+}
+.medium-filter { margin: 12px 0 16px; }
+.medium-filter-label { margin-right: 4px; color: #58614e; font-size: 13px; }
+.medium-filter button {
+ padding: 5px 12px;
+ min-height: 32px;
+ border: 1px solid #d6dacd;
+ border-radius: 16px;
+ background: white;
+ font-size: 13px;
+}
+.medium-filter button:hover { border-color: #788763; }
+.medium-filter button[aria-pressed="true"] { background: #34452a; border-color: #34452a; color: white; }
+.asset-classification { margin: 6px 0; }
+.asset-classification span { border-radius: 5px; padding: 3px 7px; font-size: 12px; line-height: 1.4; }
+.classification-medium { color: #334d32; background: #e8f0e2; }
+.classification-industry { color: #5c5038; background: #f4eedf; }

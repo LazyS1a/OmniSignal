@@ -226,6 +226,16 @@ uvicorn.run(create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTE
   check(reference.kind === 'reference' && reference.purposes.length === 0 && reference.status === 'accepted', 'reference-accepted-without-advertising-purpose');
   check(reference.reviewed_analysis_status === 'current' && reference.reviewed_analysis?.summary_zh?.includes('人工审核') && Object.keys(reference.reviewed_analysis.design).length === 8 && reference.reviewed_analysis.design.palette.kind === 'visual_observation' && reference.reviewed_analysis.source_job_id === null, 'manual-reviewed-analysis-persisted-with-eight-evidence-fields');
   check(reference.reviewed_taxonomy_status === 'current' && reference.reviewed_taxonomy.revision === reference.revision && JSON.stringify(reference.reviewed_taxonomy.tags) === JSON.stringify({ industry: ['food-beverage'], medium: ['packaging'], task: ['series'] }), 'reviewed-taxonomy-persists-exact-choice-and-bound-revision');
+  const mediaFilters = page.getByRole('group', { name: '媒介筛选' });
+  await mediaFilters.getByRole('button', { name: '海报', exact: true }).click();
+  await page.getByRole('heading', { name: '没有符合条件的素材' }).waitFor();
+  await mediaFilters.getByRole('button', { name: '包装', exact: true }).click();
+  const labelsOnCard = page.locator('.asset-card').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).locator('.asset-classification');
+  await labelsOnCard.getByText('包装', { exact: true }).waitFor();
+  await labelsOnCard.getByText('食品饮料', { exact: true }).waitFor();
+  check(await mediaFilters.getByRole('button', { name: '包装', exact: true }).getAttribute('aria-pressed') === 'true', 'home-medium-filter-and-reviewed-card-labels');
+  await page.locator('.medium-filter').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(results, 'home-classification.png') });
   await page.getByRole('heading', { name: title, exact: true }).click();
   modal = page.getByRole('dialog');
   await modal.getByRole('textbox', { name: '内容说明', exact: true }).fill('普通编辑，用于验证旧人工审核版本会过期。');
@@ -234,6 +244,10 @@ uvicorn.run(create_app(root,start_worker=False,frontend=os.environ['SMOKE_FRONTE
   const stale = await (await context.request.get(`${base}/workbench/api/assets/${reference.id}`)).json();
   check(stale.reviewed_analysis_status === 'stale', 'ordinary-edit-invalidates-reviewed-analysis');
   check(stale.reviewed_taxonomy_status === 'stale', 'ordinary-edit-invalidates-taxonomy');
+  await page.getByRole('heading', { name: '没有符合条件的素材' }).waitFor();
+  await page.getByRole('button', { name: '清除筛选', exact: true }).click();
+  await page.getByRole('heading', { name: title, exact: true }).waitFor();
+  check(await labelsOnCard.count() === 0, 'stale-classification-hidden-after-clearing-filter');
   await page.getByRole('heading', { name: title, exact: true }).click();
   modal = page.getByRole('dialog');
   await modal.getByText('已过期 · 需要重审', { exact: true }).waitFor();
