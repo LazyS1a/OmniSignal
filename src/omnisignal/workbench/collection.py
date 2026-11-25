@@ -57,6 +57,8 @@ ERRORS = {
     "outside_host_scope": "链接超出此来源允许的范围，已停止获取。",
     "non_public_address": "来源地址未通过公网检查，已停止获取。",
     "network_error": "暂时无法连接来源，请稍后重试。",
+    "disk_backpressure": "采集磁盘可用空间低于下载所需的预留量。图片任务已保留，空间恢复后自动继续。",
+    "spool_capacity": "采集临时存储已达到容量上限。图片任务已保留，临时空间释放后自动继续。",
     "response_timeout": "来源响应超时，请稍后重试。",
     "response_too_large": "来源文件超过大小限制，已停止获取。",
     "robots_denied": "来源站点不允许自动获取此页面，请改为手工导入。",

@@ -217,10 +217,10 @@ def test_disk_backpressure_no_claim_download_then_resume(env, tmp_path, monkeypa
     pipeline = CollectorPipeline(spool, gateway, download)
     task_id = add(pipeline)
     spool.min_free = 10**18
-    pipeline.run_once()
+    assert pipeline.run_once()["wait_reason"] == "disk_backpressure"
     assert calls == [] and gateway.outcome("behance", task_id)["status"] == "ready"
     spool.min_free = 0
-    pipeline.run_once()
+    assert pipeline.run_once()["wait_reason"] is None
     assert len(calls) == 1
 
 
@@ -292,7 +292,7 @@ def test_spool_lock_path_and_atomic_reservation(tmp_path):
             with Spool(spool.root, min_free=0).runner():
                 pass
         spool.reserve("../outside")
-        with pytest.raises(Backpressure):
+        with pytest.raises(Backpressure, match="^spool_capacity$"):
             spool.reserve("b")
     with spool.runner():
         spool.reserve("b")

@@ -191,7 +191,7 @@ class Session:
         # unresolved access/identity/spool error admit new discovery.
         pending = executor._journal(pending_only=True)
         if pending:
-            return {'finish': True, 'status': 'partial', 'reason': 'recovery_pending'}
+            return {'finish': True, 'status': 'partial', 'reason': outcome['drain'].get('wait_reason') or 'recovery_pending'}
         if self.discovered or self.recover_only:
             rejected = any(r['state'] == 'rejected' for rows in outcome['records'].values() for r in rows)
             return {'finish': True, 'status': 'partial' if rejected or self.discovery_partial else 'ok',

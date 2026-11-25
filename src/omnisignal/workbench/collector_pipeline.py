@@ -212,7 +212,11 @@ class CollectorPipeline:
             # Bytes already persisted by Spool.write remain reusable. This is
             # admission backpressure, never a permanent image-quality failure.
             self.spool.update(task_id, state='pending', error='resource_blocked')
-        except Backpressure:
+        except Backpressure as exc:
+            reason = str(exc)
+            if reason in {"disk_backpressure", "spool_capacity"}:
+                self.spool.update(task_id, error=reason)
+                return reason
             self.spool.update(task_id, error="backpressure")
         except GatewayError:
             if row["error"] != "receipt_mismatch":
@@ -283,6 +287,7 @@ class CollectorPipeline:
             sources = deque(queues)
             active, uploading, ready = {}, set(), deque()
             counts = defaultdict(int)
+            wait_reason = None
             admitted = 0
             while sources or active or uploading or ready:
                 for future in list(uploading):
@@ -291,7 +296,10 @@ class CollectorPipeline:
                 for future, source in list(active.items()):
                     if future.done():
                         result = future.result(); del active[future]; counts[source] -= 1
-                        if result is not None:
+                        if isinstance(result, str):
+                            if wait_reason != "disk_backpressure":
+                                wait_reason = result
+                        elif result is not None:
                             ready.append(result)
                 while ready and len(uploading) < self.uploads:
                     uploading.add(upload_pool.submit(self._upload, *ready.popleft()))
@@ -315,7 +323,8 @@ class CollectorPipeline:
                     wait(set(active) | uploading, return_when=FIRST_COMPLETED)
                 elif not ready:
                     break
-        return {"remaining": len(self.spool.rows()), "states": self.spool.counts(), "paused": self.stop.is_set()}
+        return {"remaining": len(self.spool.rows()), "states": self.spool.counts(), "paused": self.stop.is_set(),
+                "wait_reason": wait_reason}
 
 
 def drain_source_candidates(spool, client, source, lease, candidates, reader_factory, *, max_images=20):

@@ -185,8 +185,10 @@ class Spool:
             used = sum(p.stat().st_size for p in self.root.glob("*.blob"))
             reserved = db.execute("SELECT coalesce(sum(reserved),0) FROM jobs").fetchone()[0]
             free = shutil.disk_usage(self.root).free
-            if used + reserved + MAX_IMAGE > self.max_bytes or free - reserved - MAX_IMAGE < self.min_free:
+            if free - reserved - MAX_IMAGE < self.min_free:
                 raise Backpressure("disk_backpressure")
+            if used + reserved + MAX_IMAGE > self.max_bytes:
+                raise Backpressure("spool_capacity")
             db.execute("UPDATE jobs SET reserved=? WHERE task_id=?", (MAX_IMAGE, task_id))
 
     def release(self, task_id):

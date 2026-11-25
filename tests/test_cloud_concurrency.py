@@ -78,6 +78,22 @@ def test_discovery_handoff_has_no_image_io_before_execution_stage(setup, monkeyp
     assert session.result['imported'] == 1
 
 
+def test_disk_wait_visible_in_plan_and_same_candidate_resumes(setup):
+    store, _, dispatcher, plans, network, _ = setup
+    plan_id = plans['bpando']['id']
+    dispatcher.min_free = 10**18
+    first = dispatcher.submit(plan_id)
+    assert first.done.wait(10)
+    assert first.result['reason_code'] == 'disk_backpressure'
+    assert first.result['reason'] == collection.explain('disk_backpressure')
+    assert not network.images
+    dispatcher.min_free = 0
+    second = dispatcher.submit(plan_id, force=True)
+    assert second.done.wait(10) and second.result['imported'] == 1
+    with store.db() as db:
+        assert db.execute('SELECT count(*) FROM collection_task_receipts').fetchone()[0] == 1
+
+
 def test_slow_source_keeps_owner_while_other_source_completes(setup, monkeypatch):
     store, collector, dispatcher, plans, network, _ = setup
     entered, release = threading.Event(), threading.Event()
