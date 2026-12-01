@@ -121,6 +121,8 @@ class PlanExecutor:
         except FetchError as error:
             # Original fetcher enforces robots, pause, rate and request budgets.
             from .collection import public_fetch_reason
+            if error.code == 'image_response_too_large':
+                raise SourceFailure('response_too_large') from None
             self.pipeline.pause()
             self.stop_reason = {'robots_denied': 'robots_denied', 'http_401': 'access_denied',
                 'http_403': 'access_denied', 'http_429': 'rate_limited',

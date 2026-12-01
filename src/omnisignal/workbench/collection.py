@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 
 from omnisignal.knowledge.curation import inspect_image
-from omnisignal.knowledge.design_collection import FetchError, PublicFetcher, USER_AGENT
+from omnisignal.knowledge.design_collection import FetchError, OversizedResponse, PublicFetcher, USER_AGENT
 from omnisignal.knowledge.design_sources import SOURCES, canonical_url, discover, extract_article
 from omnisignal.workbench import ad_source, potw_source
 from omnisignal.workbench import source_adapters
@@ -61,6 +61,7 @@ ERRORS = {
     "spool_capacity": "采集临时存储已达到容量上限。图片任务已保留，临时空间释放后自动继续。",
     "response_timeout": "来源响应超时，请稍后重试。",
     "response_too_large": "来源文件超过大小限制，已停止获取。",
+    "image_response_too_large": "图片超过下载大小限制，已保留缺图记录。",
     "robots_denied": "来源站点不允许自动获取此页面，请改为手工导入。",
     "crawl_delay_exceeds_budget": "来源要求的请求间隔过长，暂不执行自动获取。",
     "not_static_image": "图片不是支持的静态格式，已停止获取。",
@@ -174,7 +175,7 @@ class BudgetedFetcher(PublicFetcher):
                     chunks.append(chunk)
                     size += len(chunk)
                     if size > cap:
-                        raise FetchError("response_too_large")
+                        raise OversizedResponse(response.headers.get_content_type(), chunks[0][:12])
                     if time.monotonic() - started > 60:
                         raise FetchError("response_timeout")
                 return b"".join(chunks), response.headers.get_content_type()
