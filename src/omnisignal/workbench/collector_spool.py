@@ -63,6 +63,8 @@ class Spool:
                 reserved INTEGER NOT NULL DEFAULT 0,error TEXT,created INTEGER NOT NULL)""")
             if "rejection" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute("ALTER TABLE jobs ADD COLUMN rejection TEXT")
+            if "preupload_hold" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN preupload_hold TEXT")
 
     @contextmanager
     def db(self):
@@ -169,6 +171,36 @@ class Spool:
             db.execute("UPDATE jobs SET state='rejected',reserved=0,rejection=? WHERE task_id=?",
                        (json.dumps(proof, sort_keys=True, separators=(",", ":")), task_id))
             return True
+
+    def preupload_hold(self, source, row, outcome):
+        """Persist a disposition only after a fresh, authenticated outcome check.
+
+        Keep the blocked spool row intact. Older runners fail closed on rollback.
+        Never infer site health or image quality from a failed task.
+        """
+        scopes = {"image_http_404": "image", "image_http_410": "image",
+                  "source_http_error": "project", "access_denied": "source",
+                  "source_access_or_validation_failure": "source",
+                  "source_rate_limited": "source"}
+        reason = row["error"]
+        if (row["state"] != "blocked" or row["source"] != source or reason not in scopes
+                or outcome.get("task_id") != row["task_id"] or outcome.get("status") != "failed"
+                or "receipt" not in outcome or outcome["receipt"] is not None
+                or outcome.get("ever_upload_started") is not False
+                or type(outcome.get("generation")) is not int or outcome["generation"] < 1):
+            return None
+        proof = {key: outcome[key] for key in ("task_id", "status", "generation", "receipt", "ever_upload_started")}
+        proof.update(source=source, scope=scopes[reason], reason=reason)
+        encoded = json.dumps(proof, sort_keys=True)
+        with self.db() as db:
+            changed = db.execute("UPDATE jobs SET preupload_hold=? WHERE task_id=? AND source=? "
+                                 "AND state='blocked' AND error=? AND preupload_hold IS NOT ?",
+                                 (encoded, row["task_id"], source, reason, encoded)).rowcount
+            if not changed and not db.execute("SELECT 1 FROM jobs WHERE task_id=? AND source=? "
+                    "AND state='blocked' AND error=? AND preupload_hold=?",
+                    (row["task_id"], source, reason, encoded)).fetchone():
+                return None
+        return proof
 
     def counts(self):
         with self.db() as db:

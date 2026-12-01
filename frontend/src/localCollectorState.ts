@@ -1,5 +1,6 @@
 export type CollectorRun = {
   status: string; feed_pins?: number; fresh_pins?: number; collected?: number;
+  metrics?: { preupload_holds?: number };
   ingested?: number; duplicates?: number; import_requests?: number; ingest_failed?: number;
   duration_seconds?: number; finished_at?: string; reported_at?: string; error?: string;
 };
@@ -7,6 +8,7 @@ export type CollectorState = {
   source: string; protocol_version?: number; enabled: boolean; interval_minutes: number; run_now: boolean;
   last_run: CollectorRun | null; revision: number; updated_at?: string;
   last_seen_at?: string | null; executor_connected?: boolean; waiting_reason?: string;
+  last_new_receipt_at?: string | null; retry_after_seconds?: number;
   active_run?: null | { run_id: string; started_at: string; lease_expires_at: string; ingested?: number; duplicates?: number };
   quota?: { target: number; used: number; remaining: number | null; source_target?: number | null; source_remaining?: number | null; reservation_waiting?: boolean; reservation_release_at?: string | null; reserved_for_other_sources?: number };
 };
@@ -46,6 +48,11 @@ const collectorErrors = new Map<string, string>([
   ['browser_error_page', '浏览器加载了错误页'],
   ['browser_unavailable', '浏览器访问失败，具体原因尚未记录'],
   ['access_denied', '目标网站拒绝访问'],
+  ['pipeline_recovery_pending', '图片任务仍待恢复或核对回执'],
+  ['preupload_hold_access_denied', '旧图上传前被拒绝访问，等待核实来源权限'],
+  ['preupload_hold_source_access_or_validation_failure', '旧图上传前访问或验证失败，等待核实影响范围'],
+  ['preupload_hold_source_rate_limited', '来源限制了请求，任务已保留，等待解除限流'],
+  ['source_rate_limited', '来源限制了请求'],
   ['challenge', '需要完成网站验证'],
   ['identity_conflict', '作品身份不一致，已停止入库'],
   ['response_too_large', '响应超过本轮限额'],

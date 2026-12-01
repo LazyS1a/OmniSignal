@@ -477,7 +477,13 @@ class PublicReader:
                         url = public_url(urljoin(url, location), redirect_hosts)
                         continue
                     if status != 200:
-                        raise SourceFailure('access_denied' if status in (401, 403, 429) else 'source_http_error')
+                        if redirect_hosts and status in (404, 410):
+                            raise SourceFailure(f'image_http_{status}')
+                        if status == 429:
+                            raise SourceFailure('source_rate_limited')
+                        if redirect_hosts and status in (500, 502, 503, 504):
+                            raise SourceFailure('source_network_error')
+                        raise SourceFailure('access_denied' if status in (401, 403) else 'source_http_error')
                     content = bytearray()
                     heartbeat_at = time.monotonic()
                     for chunk in response.iter_bytes():

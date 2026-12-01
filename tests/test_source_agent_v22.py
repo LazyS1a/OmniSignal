@@ -112,6 +112,47 @@ def test_foreign_receipt_blocks_cursor_until_corrected(env, tmp_path, monkeypatc
     assert recovered['status'] == 'ok' and len(recovered['receipts']) == 1
     assert Reader.downloads == [1]
 
+
+@pytest.mark.parametrize('code,scope', [
+    ('source_http_error','project'), ('image_http_404','image'),
+    ('access_denied','source'), ('source_access_or_validation_failure','source')])
+def test_proven_preupload_failure_survives_restart_without_replaying(env,tmp_path,monkeypatch,code,scope):
+    import sqlite3
+    app, client, _ = env
+    Reader.images_per_project = 1
+    original = Reader.image
+    def image_or_failure(reader,candidate):
+        if candidate['url'].endswith('test1.png'):
+            Reader.downloads.append(1)
+            raise SourceFailure(code)
+        return original(reader,candidate)
+    monkeypatch.setattr(Reader,'image',image_or_failure)
+    enable(client);run(env,tmp_path)
+    enable(client);result=run(env,tmp_path)
+    with sqlite3.connect(tmp_path/'spool'/'spool.sqlite3') as db:
+        row=db.execute("select state,error,preupload_hold from jobs where error=?",(code,)).fetchone()
+        assert row[:2]==('blocked',code)
+        assert json.loads(row[2])['scope']==scope
+    assert Reader.downloads.count(1)==1
+    with app.state.store.db() as db:
+        count=db.execute('select count(*) from collection_task_receipts').fetchone()[0]
+        assert count==(0 if scope=='source' else 1)
+    if scope=='source':
+        assert result['error']=='preupload_hold_'+code and Reader.instances[-1].request_count==0
+
+
+@pytest.mark.parametrize('overwrite',[{'ever_upload_started':True},{'receipt':{}},
+    {'generation':0},{'task_id':'other'},{'status':'reconciling'},{'ever_upload_started':None}])
+def test_ambiguous_outcome_cannot_quarantine(tmp_path,overwrite):
+    from omnisignal.workbench.collector_spool import Spool
+    spool=Spool(tmp_path/'proof')
+    spool.enqueue('id','zcool',{})
+    spool.update('id',state='blocked',error='source_http_error')
+    with spool.db() as db:
+        row=dict(db.execute('select * from jobs').fetchone())
+    proof=dict(task_id='id',generation=1,status='failed',ever_upload_started=False,receipt=None)
+    assert spool.preupload_hold('zcool',row,{**proof,**overwrite}) is None
+
 def test_lost_report_recovers_durable_receipts_without_redownload(env,tmp_path,monkeypatch):
     app,client,clock=env;enable(client)
     original=Client.post

@@ -20,7 +20,7 @@ STATUSES = {"ok", "partial", "failed", "skipped", "blocked", "quota_exhausted"}
 COUNTERS = {"feed_pins", "fresh_pins", "collected", "ingested", "ingest_failed", "duplicates", "failed", "skipped"}
 VALID_REPORT_KEYS = COUNTERS | {"run_id", "lease_token", "status", "duration_seconds", "finished_at", "error", "cursor", "metrics"}
 METRIC_SECONDS = {"discovery_seconds", "detail_seconds", "render_seconds", "download_seconds", "validation_seconds", "download_validation_seconds", "encode_seconds", "upload_seconds", "server_ingest_seconds", "total_seconds"}
-METRIC_COUNTS = {"request_count", "render_count", "download_count"}
+METRIC_COUNTS = {"request_count", "render_count", "download_count", "preupload_holds"}
 
 
 def _key(source):
@@ -121,6 +121,8 @@ def _public(store, db, source, state):
     result['control_revision'] = _control_revision(db)
     result['allow_new_work'] = admission_allowed(store, 'collection', db=db)
     result["quota"] = quota
+    newest = db.execute("SELECT max(at) FROM collection_task_receipts WHERE source_id=? AND created=1", (source,)).fetchone()[0]
+    result["last_new_receipt_at"] = _iso(newest) if newest is not None else None
     result["waiting_reason"], result["retry_after_seconds"] = _reason(store, state, quota)
     result["executor_connected"] = bool(state["last_seen_at"] and store.clock() - _timestamp(state["last_seen_at"]) < 180)
     lease = state.get("lease")
@@ -197,7 +199,7 @@ def _claim(store, source, body, actor):
                  "expires": store.clock() + LEASE_SECONDS, "cancelled": False, "max_images": MAX_RUN_IMAGES}
         state.update(lease=lease, run_now=False, claimed_at=lease["started_at"])
         _write(store, db, source, state, actor, "local_agent_run_claimed", {"run_id": lease["run_id"], "executor_id": executor})
-        return {**_public(store, db, source, state), "should_run": True, "reason": "claimed", "run_id": lease["run_id"],
+        return {**_public(store, db, source, state), "should_run": True, "reason": "claimed", "run_id": lease["run_id"], "supports_preupload_holds": True,
                 "lease_token": token, "lease_expires_at": _iso(lease["expires"]), "max_images": MAX_RUN_IMAGES,
                 "remaining": quota["remaining"], "cursor": state["cursor"], "recovery_only": recovery_only}
 

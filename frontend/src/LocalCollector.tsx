@@ -74,6 +74,10 @@ function SourceCollector({ source, label, canEdit, revision, onState }: {
       <p>{unsupported ? '服务升级并连接执行器后，可在这里管理采集。' : view.detail}</p>
     </div>
     <p className="source-collector-seen">执行器最近连接：{shanghaiTime(state?.last_seen_at)}</p>
+    <p className="source-collector-seen">最近新增图片：{shanghaiTime(state?.last_new_receipt_at)}
+      {typeof run?.metrics?.preupload_holds === 'number' && run.metrics.preupload_holds > 0 && ` · 上传前隔离 ${run.metrics.preupload_holds} 张`}
+      {state?.waiting_reason === 'not_due' && typeof state.retry_after_seconds === 'number' && ` · 约 ${Math.ceil(state.retry_after_seconds / 60)} 分钟后检查`}
+    </p>
     {error && <p className="daily-pilot-warning" role="alert">{error} <button type="button" className="text-button" onClick={() => { setActionError(''); void refetch(); }}>刷新状态</button></p>}
     <div className="source-collector-run">
       <span className="eyebrow">{active ? '当前任务' : '最近一轮'}</span>

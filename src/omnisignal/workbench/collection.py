@@ -101,12 +101,20 @@ ERRORS = {
 }
 
 
+def public_fetch_reason(code, fallback):
+    if code in ERRORS or (code.startswith("http_") and len(code)==8 and code[5:].isascii() and code[5:].isdigit()):
+        return code
+    return fallback
+
+
 def explain(code):
     if code.startswith("http_"):
         status = code.removeprefix("http_")
         if status in {"401", "403", "429"}:
             return "来源拒绝访问或限制请求，已停止自动获取，请稍后检查来源。"
-        return "来源返回异常状态，本次获取已停止，请稍后重试。"
+        if len(status)==3 and status.isascii() and status.isdigit():
+            return f"来源返回 HTTP {status}，本次请求已停止。"
+        return ERRORS["unexpected_error"]
     return ERRORS.get(code, ERRORS["unexpected_error"])
 
 

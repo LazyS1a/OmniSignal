@@ -120,11 +120,12 @@ class PlanExecutor:
             data = self.fetcher.get(candidate['meta']['source_image_url'], image=True)
         except FetchError as error:
             # Original fetcher enforces robots, pause, rate and request budgets.
+            from .collection import public_fetch_reason
             self.pipeline.pause()
             self.stop_reason = {'robots_denied': 'robots_denied', 'http_401': 'access_denied',
                 'http_403': 'access_denied', 'http_429': 'rate_limited',
                 'budget_exhausted': 'request_budget', 'paused': 'paused',
-                'worker_stopped': 'paused', 'plan_paused': 'paused'}.get(error.code, 'source_fetch_stopped')
+                'worker_stopped': 'paused', 'plan_paused': 'paused'}.get(error.code, public_fetch_reason(error.code,'source_fetch_stopped'))
             raise GatewayError('plan_fetch_stopped') from None
         yield data
 

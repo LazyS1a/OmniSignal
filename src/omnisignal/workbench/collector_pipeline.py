@@ -26,6 +26,7 @@ class GatewayError(ValueError):
 
 
 SOURCE_FAILURE_CODES = frozenset({'source_network_error', 'source_http_error', 'access_denied',
+    'image_http_404', 'image_http_410', 'source_rate_limited',
     'source_redirect_limit', 'invalid_image', 'unsupported_image', 'response_too_large',
     'invalid_image_metadata', 'identity_conflict', 'request_limit', 'robots_denied',
     'robots_unavailable', 'robots_network_error', 'browser_timeout', 'browser_network_error',
