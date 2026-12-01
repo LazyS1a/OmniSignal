@@ -34,6 +34,7 @@ const reasons: Record<string, string> = {
  resource_observation_unavailable: '尚无可用的容器资源观测', resource_observation_stale: '资源观测已过期',
  database_unavailable: '数据库写入状态待核验', memory_unknown: '容器内存预算待核验', memory_headroom: '内存工作集与恢复余量不足',
  disk_unknown: '数据盘空间待核验', disk_recovery_reserve: '磁盘恢复余量不足', cpu_window_unknown: '等待完整 CPU 采样窗口',
+ image_data_volume_unavailable: '图片数据盘不可用，已暂停新图写入',
  cpu_pressure: 'CPU 持续繁忙，延后新任务', cpu_reduced_concurrency: 'CPU 持续繁忙，降低分析领取上限',
  resource_wait_deadline: '资源等待已到期限，需要人工处理',
 };

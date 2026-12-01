@@ -16,6 +16,7 @@ import uuid
 
 from PIL import Image
 
+from .image_storage import image_path as stored_image_path, write_pair
 from .filesystem_paths import sha256_file
 
 
@@ -229,8 +230,8 @@ class Store:
         sha = hashlib.sha256(content).hexdigest()
         asset_id = hashlib.sha256((sha + "\n" + source_url + "\n" + meta.get("project_id", "")).encode()).hexdigest()[:32]
         extension = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[kind]
-        image_path = self.images / (sha + "." + extension)
-        thumb_path = self.images / (sha + "-thumb.jpg")
+        image_name = sha + "." + extension
+        thumb_name = sha + "-thumb.jpg"
         permissions = meta.get("permissions") or {}
         require(isinstance(permissions, dict) and all(v in {"unknown", "allowed", "denied"} for v in permissions.values()), "用途权限无效")
         purposes = meta.get("purposes", [])
@@ -239,8 +240,8 @@ class Store:
         asset = {"id": asset_id, "title": meta["title"].strip(), "brand": meta.get("brand", ""),
                  "source_url": source_url, "source_image_url": meta.get("source_image_url", ""),
                  "source_id": meta.get("source_id", "manual"), "project_id": meta.get("project_id", asset_id),
-                 "width": width, "height": height, "sha256": sha, "image_file": image_path.name,
-                 "thumbnail_file": thumb_path.name, "status": "pending", "purposes": list(dict.fromkeys(purposes)),
+                 "width": width, "height": height, "sha256": sha, "image_file": image_name,
+                 "thumbnail_file": thumb_name, "status": "pending", "purposes": list(dict.fromkeys(purposes)),
                  "kind": "uncertain", "reason": "待人工核对广告相关性", "description": meta.get("description", ""),
                  "ocr_text": "", "permissions": {k: "unknown" for k in ("display", "analysis", "export")},
                  "permission_note": "", "revision": 1,
@@ -311,11 +312,7 @@ class Store:
                           source_budget(self, asset["source_id"], totals=progress_in_transaction(self, db)))
                 require(budget["allowed_remaining"] is None or budget["allowed_remaining"] > 0,
                         "collection_quota_exhausted")
-            for path, data in ((image_path, content), (thumb_path, thumbnail)):
-                if not path.exists():
-                    temporary = path.with_name(uuid.uuid4().hex + ".tmp")
-                    temporary.write_bytes(data)
-                    temporary.replace(path)
+            write_pair(self.images, image_name, content, thumb_name, thumbnail)
             db.execute("INSERT INTO assets VALUES(?,?,?,?,?)", (asset_id, encode(asset), "pending", 1, asset["created_at"]))
             self.audit(db, asset_id, actor, "import", {"source_id": asset["source_id"], "legacy": asset["legacy"]})
             if collection_lease is not None:
@@ -424,8 +421,8 @@ class Store:
             require(item.get("publication_status") != "withdrawn" or item["status"] != "accepted",
                     "此素材已永久撤回，原素材 ID 不得重新收录发布")
             if "reviewed_analysis" in body or "reviewed_taxonomy" in body:
-                image_path = self.images / item["image_file"]
-                require(image_path.parent.resolve() == self.images.resolve() and image_path.is_file()
+                image_path = stored_image_path(self.images, item["image_file"])
+                require(image_path.is_file()
                         and not image_path.is_symlink() and image_path.stat().st_size <= 10 * 1024 * 1024,
                         "审核图片路径或大小无效")
                 require(sha256_file(image_path) == item["sha256"], "图片内容已变化，请重新导入并审核")

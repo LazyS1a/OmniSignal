@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 
+from .image_storage import image_path as stored_image_path
 from .filesystem_paths import sha256_file
 
 from .store import Conflict, asset_from_row, asset_row_consistent, encode, require, stamp
@@ -197,8 +198,8 @@ def apply_automated_review(store, asset_id, expected_revision, job_id, actor="sy
         asset = asset_from_row(row, strict=True)
         require(type(expected_revision) is int and asset["revision"] == expected_revision, "revision_changed")
         job, suggestion, taxonomy = automated_candidate(db, asset, job_id)
-        path = store.images / asset["image_file"]
-        require(path.parent.resolve() == store.images.resolve() and path.is_file() and not path.is_symlink()
+        path = stored_image_path(store.images, asset["image_file"])
+        require(path.is_file() and not path.is_symlink()
                 and path.stat().st_size <= 10 * 1024 * 1024
                 and sha256_file(path) == asset["sha256"], "image_changed")
         new_revision = asset["revision"] + 1

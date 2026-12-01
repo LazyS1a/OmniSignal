@@ -75,9 +75,15 @@ def _inventory(root, published):
     if key_file and Path(key_file).exists():
         key_stat = Path(key_file).stat()
         key_identity = (key_stat.st_dev, key_stat.st_ino)
+    from .image_storage import expected_volume, checked_volume, MOUNT
+    expected = expected_volume(root / "images")
+    if expected is not None:
+        with checked_volume(root / "images", expected):
+            pass
     for parent, folders, prefix in (
         (root, ("workbench.sqlite3", "users.json", "images", "analysis-journal-v1",
                 "collector-spool", ".publication-process-v1", "operations/daily-pilot"), ""),
+        (root, (MOUNT,) if expected is not None else (), ""),
         (published, ("latest.json", "withdrawals", "releases", "v3", "libraries", ".workbench"), "published/"),
     ):
         _check_path(parent)
@@ -85,7 +91,11 @@ def _inventory(root, published):
             _check_path((parent / folder).parent)
             for path in _walk(parent / folder):
                 relative = prefix + path.relative_to(parent).as_posix()
+                if folder == MOUNT:
+                    relative = "images/" + path.relative_to(root / MOUNT).as_posix()
                 if managed(relative):
+                    if relative in entries:
+                        raise ValueError("图片两个目录存在同名文件，请核对后备份")
                     info = path.stat()
                     if not stat.S_ISREG(info.st_mode):
                         raise ValueError("备份源必须是普通文件")

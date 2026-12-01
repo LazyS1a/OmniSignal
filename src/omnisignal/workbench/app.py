@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import yaml
 
+from .image_storage import image_path as stored_image_path
 from . import auth
 from .filesystem_paths import sha256_file
 from .store import Conflict, Store, encode, sources, stamp
@@ -152,7 +153,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
 
     @app.exception_handler(ResourceBlocked)
     async def resource_blocked(request, error):
-        return JSONResponse(status_code=503, content={'detail': '图片处理资源暂不可用，已保留任务，请稍后继续', 'reason': error.reason}, headers={'Retry-After': '30'})
+        detail = '图片数据盘未挂载或不可用，已暂停新图写入' if error.reason == 'image_data_volume_unavailable' else '图片处理资源暂不可用，已保留任务，请稍后继续'
+        return JSONResponse(status_code=503, content={'detail': detail, 'reason': error.reason}, headers={'Retry-After': '30'})
 
     @app.exception_handler(Conflict)
     async def conflict(request, error):
@@ -258,7 +260,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
 
     def image_response(asset_id,thumbnail):
         item=store.asset(asset_id)
-        path=store.images/item["thumbnail_file" if thumbnail else "image_file"]
+        path=stored_image_path(store.images, item["thumbnail_file" if thumbnail else "image_file"])
         if not path.is_file():
             raise HTTPException(404,"图片暂不可用")
         if not thumbnail and sha256_file(path)!=item["sha256"]:

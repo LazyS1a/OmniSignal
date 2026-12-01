@@ -1,0 +1,62 @@
+from contextlib import contextmanager
+import io
+
+import pytest
+from PIL import Image
+
+from omnisignal.knowledge.resource_control import ResourceBlocked
+from omnisignal.workbench import image_storage as storage
+from omnisignal.workbench.backup_snapshot import backup
+from omnisignal.workbench.resource_execution import decision
+from omnisignal.workbench.store import Store
+
+UUID = "303b1717-735d-4356-9408-876d5a95a7da"
+
+
+def add(store, color):
+    stream = io.BytesIO()
+    Image.new("RGB", (160, 160), color).save(stream, "PNG")
+    return store.import_asset({"source_url": "https://example.org/test", "title": "image"},
+                              stream.getvalue(), deduplicate_images=True)
+
+
+def test_absent_mount_preserves_legacy_reads_and_rejects_new_writes(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    old = add(store, "blue")
+    before = sorted(store.images.iterdir())
+    monkeypatch.setenv(storage.VOLUME_ENV, UUID)
+    (tmp_path / storage.MOUNT).mkdir()
+    (tmp_path / storage.MOUNT / storage.MARKER).write_text(UUID)
+    assert storage.image_path(store.images, old["thumbnail_file"]).is_file()
+    assert not add(store, "blue")["created"]
+    assert decision(store, "collection", "cloud")["reason_code"] == "image_data_volume_unavailable"
+    with pytest.raises(ResourceBlocked, match="image_data_volume_unavailable"):
+        add(store, "red")
+    assert sorted(store.images.iterdir()) == before
+    with store.db() as db:
+        assert db.execute("SELECT count(*) FROM assets").fetchone()[0] == 1
+
+
+def test_store_and_portable_backup_read_both_roots(tmp_path, monkeypatch):
+    store = Store(tmp_path / "workbench")
+    old = add(store, "blue")
+    data = store.root / storage.MOUNT
+    data.mkdir()
+    @contextmanager
+    def checked(legacy, expected):
+        assert legacy.samefile(store.images) and expected == UUID
+        yield data
+    monkeypatch.setenv(storage.VOLUME_ENV, UUID)
+    monkeypatch.setattr(storage, "checked_volume", checked)
+    # Windows has no directory fsync. Real mount/dirfd tests run on Linux.
+    if __import__("os").name == "nt":
+        monkeypatch.setattr(storage, "_sync_directory", lambda directory: None)
+    new = add(store, "red")
+    assert not add(store, "blue")["created"] and not add(store, "red")["created"]
+    saved = backup(store.root, tmp_path / "backup")
+    for asset, location in ((old, store.images), (new, data)):
+        for key in ("image_file", "thumbnail_file"):
+            path = location / asset[key]
+            assert storage.image_path(store.images, asset[key]) == path
+            assert (saved / "images" / asset[key]).read_bytes() == path.read_bytes()
+    assert len(list(data.iterdir())) == len(list(store.images.iterdir())) == 2

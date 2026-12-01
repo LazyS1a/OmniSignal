@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 
 from omnisignal.knowledge.release import _lock
+from .image_storage import image_path as stored_image_path
 from .filesystem_paths import sha256_file
 from .analysis import ANALYSIS_PROJECTION_FIELDS, MAX_IMAGE_BYTES, _result, analysis_input_binding, job_matches_asset
 from .store import Conflict, Store, asset_row_consistent, encode, require
@@ -72,8 +73,8 @@ def _candidate(store, db, baseline, asset_id, baseline_sha):
                and json.loads(item["details"]).get("job_id") == job["id"]]
     require(len(enqueue) == 1 and json.loads(enqueue[0]["details"]).get("revision") == job["revision"]
             and enqueue[0]["at"] >= prior_audit[-1]["at"] and job["created_at"] >= prior_audit[-1]["at"], "enqueue_evidence_missing")
-    image_path = store.images / asset["image_file"]
-    require(image_path.parent.resolve() == store.images.resolve() and image_path.is_file()
+    image_path = stored_image_path(store.images, asset["image_file"])
+    require(image_path.is_file()
             and not image_path.is_symlink() and image_path.stat().st_size <= MAX_IMAGE_BYTES
             and sha256_file(image_path) == asset["sha256"], "image_binding_changed")
     suggestion = None

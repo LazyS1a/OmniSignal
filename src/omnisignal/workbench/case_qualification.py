@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import uuid
 
+from .image_storage import image_path as stored_image_path
 from .store import Conflict, asset_from_row, encode, require
 from . import project_cases
 from .filesystem_paths import sha256_file
@@ -139,7 +140,7 @@ def _cheap_publication_marker(root):
 def _asset_file(store, asset):
     name = asset.get('image_file', '')
     require(isinstance(name, str) and name and Path(name).name == name, 'project_image_path_invalid')
-    path = store.images / name
+    path = stored_image_path(store.images, name)
     require(path.is_file() and not path.is_symlink(), 'project_image_missing')
     return path
 

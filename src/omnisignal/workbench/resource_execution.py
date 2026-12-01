@@ -17,7 +17,27 @@ def _object(raw):
 
 
 def decision(store, stage, component, db=None):
-    return ResourceManager(store).admit(stage, component, db=db)
+    return image_admission(store, stage, ResourceManager(store).admit(stage, component, db=db))
+
+
+def image_admission(store, stage, value):
+    if stage != 'collection':
+        return value
+    from .image_storage import expected_volume, checked_volume
+    from omnisignal.knowledge.resource_control import ResourceBlocked
+    try:
+        legacy = store.root / 'images'
+        expected = expected_volume(legacy)
+        if expected is not None:
+            with checked_volume(legacy, expected):
+                pass
+    except ResourceBlocked as error:
+        return {**value, 'admission': 'defer', 'would_admission': 'defer',
+                'reason_code': error.reason, 'would_reason_code': error.reason,
+                'reason_text': '图片数据盘不可用，已暂停新图写入', 'proposed_limit': 0,
+                'would_limit': 0, 'limiting_factors': [error.reason],
+                'next_evaluation_at': store.clock() + 30}
+    return value
 
 
 def claim_allowed(store, stage, component, db, *, active=0, recovery=False, executor_capacity=None):
@@ -52,7 +72,7 @@ def snapshot(store):
             acknowledgments = {}
         decisions = []
         for stage, component in [('collection', 'cloud'), ('analysis', 'analysis'), ('release', 'release')]:
-            value = manager.preview(stage, component, db=db)
+            value = image_admission(store, stage, manager.preview(stage, component, db=db))
             ack = acknowledgments.get(stage + ':' + component, {})
             if not isinstance(ack, dict) or not isinstance(ack.get('observed_at'), (int, float)):
                 ack = {}

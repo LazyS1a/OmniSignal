@@ -44,8 +44,9 @@ def inspect(db,baseline,root,ids):
         require(db.execute('SELECT count(*) FROM analysis_jobs WHERE asset_id=?',(asset_id,)).fetchone()[0]==1,'other_jobs_exist')
         enqueues=[json.loads(x['details']) for x in tail if x['action']=='analysis_enqueue']
         require(len(enqueues)==1 and enqueues[0].get('job_id')==job['id'] and enqueues[0].get('revision')==job['revision'],'enqueue_evidence_missing')
-        image=root/'images'/a['image_file']
-        require(image.resolve().parent==(root/'images').resolve() and image.is_file() and not image.is_symlink() and image.stat().st_size<=10*1024*1024,'image_unavailable')
+        from omnisignal.workbench.image_storage import image_path
+        image=image_path(root/'images',a['image_file'])
+        require(image.is_file() and not image.is_symlink() and image.stat().st_size<=10*1024*1024,'image_unavailable')
         require(hashlib.sha256(image.read_bytes()).hexdigest()==a['sha256']==b['sha256'],'image_changed')
         items.append({'asset_id':asset_id,'from_revision':a['revision'],'to_revision':row['revision'],
                       'from_analysis_status':a.get('analysis_status'),'to_analysis_status':'not_analyzed',
