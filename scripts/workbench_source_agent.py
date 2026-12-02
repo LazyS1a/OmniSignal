@@ -195,10 +195,11 @@ def compact_cursor(cursor):
     return cursor_state(cursor)
 
 
-def run_source(client, source, *, reader_factory=PublicReader, mode='legacy', spool_path=None, max_images=20, retry_preupload=None):
+def run_source(client, source, *, reader_factory=PublicReader, mode='legacy', spool_path=None, max_images=20, retry_preupload=None, skip_image_denial=None):
     if mode == 'v22':
         return run_source_v22(client, source, reader_factory=reader_factory,
-                              spool_path=spool_path, max_images=max_images, retry_preupload=retry_preupload)
+                              spool_path=spool_path, max_images=max_images, retry_preupload=retry_preupload,
+                              skip_image_denial=skip_image_denial)
     if mode != 'legacy':
         raise AgentFailure('invalid_executor_mode')
     claim=client.post(source,'claim',{})
@@ -380,7 +381,7 @@ def record_behance_snapshot(client, project, lease, capture):
             'coverage_state': ack['coverage_state'], 'acquired_count': ack['acquired_count']}
 
 
-def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=None, max_images=5, retry_preupload=None):
+def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=None, max_images=5, retry_preupload=None, skip_image_denial=None):
     """One explicitly bounded source lease; persistent tasks own image progress.
 
     One reader owns discovery, robots, throttling and request accounting. It is
@@ -396,7 +397,22 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
         raise AgentFailure('explicit_canary_spool_and_limit_required')
     if retry_preupload is not None and (not isinstance(retry_preupload,str) or not re.fullmatch('[a-f0-9]{32}',retry_preupload)):
         raise AgentFailure('invalid_preupload_retry_task')
+    if skip_image_denial is not None and (source!='zcool' or retry_preupload is not None
+            or not isinstance(skip_image_denial,str) or not re.fullmatch('[a-f0-9]{32}',skip_image_denial)):
+        raise AgentFailure('invalid_preupload_skip_task')
     spool=Spool(spool_path)
+    if skip_image_denial is not None:
+        with spool.db() as db:
+            row=db.execute("SELECT candidate FROM jobs WHERE task_id=? AND source=? AND state='blocked' AND error='access_denied'",
+                           (skip_image_denial,source)).fetchone()
+        if row is None:
+            raise AgentFailure('skip_image_denial_not_found')
+        candidate=json.loads(row['candidate'])
+        image_url=candidate['image_candidate']['url']
+        parsed=urlsplit(image_url)
+        if (candidate['meta']['source_image_url'] != image_url or parsed.netloc != 'img.zcool.cn'
+                or parsed.scheme != 'https' or not parsed.path.startswith('/community/')):
+            raise AgentFailure('skip_image_denial_not_scoped')
     quarantine=ProjectQuarantine(spool) if source=='zcool' else None
     revisions=getattr(client,'control_revisions',None)
     if not isinstance(revisions,dict):
@@ -495,7 +511,7 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
             except ReceiptMismatch as exc:
                 raise AgentFailure(str(exc)) from exc
             if receipt is None:
-                hold=spool.preupload_hold(source,row,outcome)
+                hold=spool.preupload_hold(source,row,outcome,skip_image_denial=row['task_id']==skip_image_denial)
                 if hold:
                     candidate=json.loads(row['candidate'])
                     holds[row['task_id']]={**hold,'project':candidate['meta']['source_url'],
@@ -528,9 +544,11 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 db.execute('BEGIN IMMEDIATE')
                 db.execute("UPDATE jobs SET state='pending',error=NULL,rejection=NULL,preupload_hold=NULL WHERE task_id=?",
                            (retry_preupload,))
-        # Isolate only server-proven pre-upload quality refusals. Old servers
+        # Isolate only server-proven pre-upload refusals. Old servers
         # lacking upload-history evidence remain blocked; no task is retried.
         confirm([row for row in rows() if row['state']=='blocked'])
+        if skip_image_denial is not None and holds.get(skip_image_denial,{}).get('disposition')!='operator_skip_image':
+            raise AgentFailure('skip_image_denial_not_verified')
         source_hold=next((h for h in holds.values() if h['scope']=='source'),None)
         if source_hold:
             # Reconcile receipts while source access is on hold, without new site requests.
@@ -702,12 +720,15 @@ def main(argv=None):
     p.add_argument('--spool',type=Path)
     p.add_argument('--max-images',type=int,choices=(5,20),default=5)
     p.add_argument('--retry-preupload',help='Explicit task ID; only a server-proven pre-upload failure is eligible')
+    p.add_argument('--skip-image-denial',help='Isolate one server-proven historical Zcool CDN image refusal')
     args=p.parse_args(argv)
     if args.continuous_v22 and (args.mode!='v22' or args.once or args.retry_preupload):
         p.error('continuous-v22 requires v22 without once or explicit retry')
     if args.mode=='v22' and (not (args.once or args.continuous_v22) or len(args.sources)!=1 or args.spool is None or not args.spool.is_absolute()):
         p.error('v22 requires explicit once/continuous-v22, exactly one source, and absolute --spool')
     if args.retry_preupload and args.mode!='v22':p.error('retry-preupload requires v22')
+    if args.skip_image_denial is not None and (args.mode!='v22' or not args.once or args.retry_preupload):
+        p.error('skip-image-denial requires one V2.2 run without explicit retry')
     if not 15<=args.poll_seconds<=3600:
         p.error('poll-seconds must be 15..3600')
     control_revisions={}
@@ -719,7 +740,8 @@ def main(argv=None):
             client.login()
             for source in args.sources:
                 try:
-                    result=run_source(client,source,mode=args.mode,spool_path=args.spool,max_images=args.max_images,retry_preupload=args.retry_preupload)
+                    result=run_source(client,source,mode=args.mode,spool_path=args.spool,max_images=args.max_images,
+                                      retry_preupload=args.retry_preupload,skip_image_denial=args.skip_image_denial)
                     failed=failed or result.get('status') in ('failed','blocked','partial')
                 except AgentFailure as exc:
                     failed=True;result=getattr(exc,'result',{'source':source,'status':'failed','error':str(exc),'report_confirmed':False})

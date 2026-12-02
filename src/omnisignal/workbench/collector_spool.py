@@ -205,13 +205,13 @@ class Spool:
                        (json.dumps(proof, sort_keys=True, separators=(",", ":")), task_id))
             return True
 
-    def preupload_hold(self, source, row, outcome):
+    def preupload_hold(self, source, row, outcome, *, skip_image_denial=False):
         """Persist a disposition only after a fresh, authenticated outcome check.
 
         Keep the blocked spool row intact. Older runners fail closed on rollback.
         Never infer site health or image quality from a failed task.
         """
-        scopes = {"image_http_404": "image", "image_http_410": "image",
+        scopes = {"image_http_403": "image", "image_http_404": "image", "image_http_410": "image",
                   "source_http_error": "project", "access_denied": "source",
                   "source_access_or_validation_failure": "source",
                   "source_rate_limited": "source"}
@@ -224,6 +224,13 @@ class Spool:
             return None
         proof = {key: outcome[key] for key in ("task_id", "status", "generation", "receipt", "ever_upload_started")}
         proof.update(source=source, scope=scopes[reason], reason=reason)
+        if reason == "access_denied" and source == "zcool":
+            operator_proof = {**proof, "scope": "image", "disposition": "operator_skip_image"}
+            # A historic denial used the same code for HTTP 401 and 403.
+            # Only the specifically authorized task can acquire this decision.
+            # It stays bound to the same server generation on future runs.
+            if skip_image_denial or row["preupload_hold"] == json.dumps(operator_proof, sort_keys=True):
+                proof = operator_proof
         encoded = json.dumps(proof, sort_keys=True)
         with self.db() as db:
             changed = db.execute("UPDATE jobs SET preupload_hold=? WHERE task_id=? AND source=? "

@@ -152,7 +152,7 @@ def test_foreign_receipt_blocks_cursor_until_corrected(env, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize('code,scope', [
-    ('source_http_error','project'), ('image_http_404','image'),
+    ('source_http_error','project'), ('image_http_403','image'), ('image_http_404','image'),
     ('access_denied','source'), ('source_access_or_validation_failure','source')])
 def test_proven_preupload_failure_survives_restart_without_replaying(env,tmp_path,monkeypatch,code,scope):
     import sqlite3
@@ -190,6 +190,26 @@ def test_ambiguous_outcome_cannot_quarantine(tmp_path,overwrite):
         row=dict(db.execute('select * from jobs').fetchone())
     proof=dict(task_id='id',generation=1,status='failed',ever_upload_started=False,receipt=None)
     assert spool.preupload_hold('zcool',row,{**proof,**overwrite}) is None
+
+
+def test_operator_skip_survives_restart_only_at_same_generation(tmp_path):
+    from omnisignal.workbench.collector_spool import Spool
+    spool=Spool(tmp_path/'proof')
+    spool.enqueue('id','zcool',{})
+    spool.update('id',state='blocked',error='access_denied')
+    def load(current):
+        with current.db() as db:
+            return dict(db.execute('select * from jobs').fetchone())
+    proof=dict(task_id='id',generation=1,status='failed',ever_upload_started=False,receipt=None)
+    original=load(spool)
+    assert spool.preupload_hold('zcool',original,{**proof,'ever_upload_started':True},skip_image_denial=True) is None
+    assert spool.preupload_hold('zcool',original,proof)['scope']=='source'
+    assert spool.preupload_hold('zcool',load(spool),proof,skip_image_denial=True)['scope']=='image'
+    restarted=Spool(tmp_path/'proof')
+    row=load(restarted)
+    assert row['state']=='blocked' and row['error']=='access_denied'
+    assert restarted.preupload_hold('zcool',row,proof)['disposition']=='operator_skip_image'
+    assert restarted.preupload_hold('zcool',row,{**proof,'generation':2})['scope']=='source'
 
 def test_lost_report_recovers_durable_receipts_without_redownload(env,tmp_path,monkeypatch):
     app,client,clock=env;enable(client)

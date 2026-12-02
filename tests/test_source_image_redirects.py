@@ -52,3 +52,21 @@ def test_policy_fetch_does_not_silently_inherit_image_redirects(monkeypatch):
     reader,seen=reader_for(monkeypatch,lambda r:httpx.Response(302,headers={'Location':URL}))
     with pytest.raises(SourceFailure,match='source_http_error'):reader._get('https://www.behance.net/robots.txt',1000)
     assert len(seen)==1
+
+
+@pytest.mark.parametrize('status,key,headers,expected',[
+    (403,'project_modules/source/fixture.png',{},'image_http_403'),
+    (403,'another.png',{},'access_denied'),
+    (403,'project_modules/source/fixture.png',{'WWW-Authenticate':'Bearer'},'access_denied'),
+    (403,'project_modules/source/fixture.png',{'CF-Mitigated':'challenge'},'access_denied'),
+    (403,'project_modules/source/fixture.png',{'Content-Type':'text/html'},'access_denied'),
+    (401,'project_modules/source/fixture.png',{},'access_denied'),
+    (429,'project_modules/source/fixture.png',{},'source_rate_limited'),
+])
+def test_only_scoped_image_denial_can_be_skipped(monkeypatch,status,key,headers,expected):
+    body=f'<Error><Code>AccessDenied</Code><Key>{key}</Key></Error>'
+    reader,seen=reader_for(monkeypatch,lambda r:httpx.Response(status,text=body,headers={
+        'Content-Type':'application/xml',**headers}))
+    with pytest.raises(SourceFailure,match='^'+expected+'$'):
+        reader.image({'url':URL})
+    assert seen==[URL]

@@ -18,7 +18,7 @@ import re
 import socket
 import subprocess
 import time
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -40,6 +40,24 @@ MAX_PROJECTS_PER_RUN = 4
 
 class SourceFailure(ValueError):
     """Fixed diagnostic codes only; never response bodies or signed URL values."""
+
+
+def image_object_denied(response, url):
+    """Distinguish a denial naming this object from an authentication barrier."""
+    if (response.headers.get('www-authenticate') or response.headers.get('cf-mitigated')
+            or response.headers.get('content-encoding', 'identity').lower() != 'identity'
+            or response.headers.get('content-type', '').partition(';')[0].strip().lower()
+            not in ('application/xml', 'text/xml')):
+        return False
+    try:
+        body = next(response.iter_bytes(chunk_size=4097), b'')
+        if len(body) > 4096:
+            return False
+        error = etree.fromstring(body, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+    except (httpx.HTTPError, etree.XMLSyntaxError):
+        return False
+    return (error.tag == 'Error' and error.findtext('Code') in ('AccessDenied', 'NoSuchKey', 'RequestHasExpired')
+            and error.findtext('Key') == unquote(urlsplit(url).path).lstrip('/'))
 
 
 def source_proxy(source):
@@ -483,6 +501,8 @@ class PublicReader:
                     if status != 200:
                         if redirect_hosts and status in (404, 410):
                             raise SourceFailure(f'image_http_{status}')
+                        if redirect_hosts and status == 403 and image_object_denied(response, url):
+                            raise SourceFailure('image_http_403')
                         if status == 429:
                             raise SourceFailure('source_rate_limited')
                         if redirect_hosts and status in (500, 502, 503, 504):
