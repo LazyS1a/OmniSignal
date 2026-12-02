@@ -57,6 +57,39 @@ def state(env):
     with env[0].state.store.db() as db:
         return json.loads(db.execute("SELECT value FROM meta WHERE key='local-agent.v1:zcool'").fetchone()[0])
 
+
+def test_denied_project_isolated_without_touching_unstarted_siblings(env,tmp_path):
+    downloads=[]
+    class DeniedReader(Reader):
+        def project(self,entry):
+            self.touch()
+            url=entry['source_url']
+            names=('bad0','bad1','bad2') if url==BAD else ('good1',)
+            images=''.join(f'<img data-src="https://img.zcool.cn/community/{name}.png?saveexif">' for name in names)
+            return parse_zcool(f'<html><head><title>fixture</title><link rel="canonical" href="{url}">'
+                               f'<meta property="og:url" content="{url}"></head><body>{images}</body></html>',url)
+        def image(self,candidate):
+            self.touch()
+            downloads.append(candidate['url'])
+            if '/bad' in candidate['url']:
+                raise SourceFailure('access_denied')
+            return image(9)
+    def collect(**kwargs):
+        enable(env[1])
+        return agent.run_source(Client(env[1]),'zcool',mode='v22',spool_path=tmp_path/'spool',
+                                max_images=5,reader_factory=DeniedReader,**kwargs)
+    first=collect()
+    assert first['error']=='preupload_hold_access_denied'
+    assert len(downloads)==1
+    denied_id=next(iter(first['preupload_holds']))
+    result=collect(skip_denied_project=denied_id)
+    assert result['status']=='ok' and result['server_run']['ingested']==1
+    assert len(downloads)==2 and '/good1.png' in downloads[-1]
+    assert result['spool_states']=={'blocked':1,'pending':2,'done':1}
+    assert collect()['status']=='ok' and len(downloads)==2
+    with env[0].state.store.db() as db:
+        assert db.execute("select count(*) from collection_tasks where status='ready' and generation=0").fetchone()[0]==2
+
 def test_bad_first_project_is_not_success_good_project_imports_and_restart_skips(env,tmp_path):
     result=run(env,tmp_path)
     assert result['status']=='ok',result

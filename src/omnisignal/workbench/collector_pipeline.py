@@ -304,7 +304,7 @@ class CollectorPipeline:
         except (ValueError, OSError):
             self.spool.update(task_id, state="blocked", error="invalid_spool")
 
-    def run_once(self, *, sources=None, max_tasks=20):
+    def run_once(self, *, sources=None, max_tasks=20, deferred_tasks=()):
         """One bounded snapshot drain; no busy retry, discovery or scheduling loop."""
         if type(max_tasks) is not int or not 1 <= max_tasks <= 20:
             raise ValueError("invalid_drain_limit")
@@ -313,7 +313,7 @@ class CollectorPipeline:
             for row in self.spool.rows():
                 if row["state"] == "registering" and not self.allow_registration:
                     continue
-                if sources is None or row["source"] in sources:
+                if row["task_id"] not in deferred_tasks and (sources is None or row["source"] in sources):
                     queues[row["source"]].append(row)
             sources = deque(queues)
             active, uploading, ready = {}, set(), deque()

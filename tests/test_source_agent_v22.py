@@ -202,9 +202,9 @@ def test_operator_skip_survives_restart_only_at_same_generation(tmp_path):
             return dict(db.execute('select * from jobs').fetchone())
     proof=dict(task_id='id',generation=1,status='failed',ever_upload_started=False,receipt=None)
     original=load(spool)
-    assert spool.preupload_hold('zcool',original,{**proof,'ever_upload_started':True},skip_image_denial=True) is None
+    assert spool.preupload_hold('zcool',original,{**proof,'ever_upload_started':True},skip_denial_scope='image') is None
     assert spool.preupload_hold('zcool',original,proof)['scope']=='source'
-    assert spool.preupload_hold('zcool',load(spool),proof,skip_image_denial=True)['scope']=='image'
+    assert spool.preupload_hold('zcool',load(spool),proof,skip_denial_scope='image')['scope']=='image'
     restarted=Spool(tmp_path/'proof')
     row=load(restarted)
     assert row['state']=='blocked' and row['error']=='access_denied'
