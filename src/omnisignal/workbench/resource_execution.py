@@ -21,23 +21,29 @@ def decision(store, stage, component, db=None):
 
 
 def image_admission(store, stage, value):
-    if stage != 'collection':
+    if stage not in ('collection', 'analysis') or value['admission'] != 'allow':
         return value
     from .image_storage import expected_volume, checked_volume
-    from omnisignal.knowledge.resource_control import ResourceBlocked
+    from omnisignal.knowledge.resource_control import ResourceBlocked, image_work_memory_block
+    reason = image_work_memory_block(store.root)
     try:
-        legacy = store.root / 'images'
-        expected = expected_volume(legacy)
-        if expected is not None:
-            with checked_volume(legacy, expected):
-                pass
+        if reason is None and stage == 'collection':
+            legacy = store.root / 'images'
+            expected = expected_volume(legacy)
+            if expected is not None:
+                with checked_volume(legacy, expected):
+                    pass
     except ResourceBlocked as error:
-        return {**value, 'admission': 'defer', 'would_admission': 'defer',
-                'reason_code': error.reason, 'would_reason_code': error.reason,
-                'reason_text': '图片数据盘不可用，已暂停新图写入', 'proposed_limit': 0,
-                'would_limit': 0, 'limiting_factors': [error.reason],
-                'next_evaluation_at': store.clock() + 30}
-    return value
+        reason = error.reason
+    if reason is None:
+        return value
+    labels = {'memory_headroom': '容器内存余量不足，暂停领取需要解码的新任务',
+              'resource_recovery_cooldown': '正在确认内存余量恢复',
+              'image_data_volume_unavailable': '图片数据盘不可用，已暂停新图写入'}
+    return {**value, 'admission': 'defer', 'would_admission': 'defer',
+            'reason_code': reason, 'would_reason_code': reason, 'reason_text': labels.get(reason, reason),
+            'proposed_limit': 0, 'would_limit': 0, 'limiting_factors': [reason],
+            'next_evaluation_at': store.clock() + 30}
 
 
 def claim_allowed(store, stage, component, db, *, active=0, recovery=False, executor_capacity=None):

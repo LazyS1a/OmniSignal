@@ -64,7 +64,9 @@ class PlanGateway:
                 if action == 'checkpoint':
                     return tasks.checkpoint(db, owner=self.owner, at=at, **args)
                 if action == 'reconcile':
-                    return tasks.reconcile(db, owner=self.owner, at=at, **args)
+                    from omnisignal.knowledge.resource_control import image_work_memory_block
+                    return tasks.reconcile(db, owner=self.owner, at=at,
+                                           reopen=image_work_memory_block(self.store.root) is None, **args)
                 raise GatewayError('unsupported_plan_task_action')
         except (Conflict, sqlite3.Error):
             raise GatewayError('plan_task_rejected') from None

@@ -37,6 +37,25 @@ def test_absent_mount_preserves_legacy_reads_and_rejects_new_writes(tmp_path, mo
         assert db.execute("SELECT count(*) FROM assets").fetchone()[0] == 1
 
 
+def test_image_workers_defer_before_claim_and_resume_after_memory_cooldown(tmp_path, monkeypatch):
+    from omnisignal.knowledge import resource_control
+    from omnisignal.workbench.pipeline_control import admission_allowed
+    store = Store(tmp_path)
+    mib = 2**20
+    monkeypatch.setattr(resource_control, "_memory", lambda: (768*mib, 750*mib, 18*mib, "cgroup_v2"))
+    for stage in ("collection", "analysis"):
+        assert not admission_allowed(store, stage)
+        assert decision(store, stage, stage)["reason_code"] == "memory_headroom"
+    monkeypatch.setattr(resource_control, "_memory", lambda: (768*mib, 400*mib, 368*mib, "cgroup_v2"))
+    clock = [1004.0]
+    monkeypatch.setattr(resource_control.time, "time", lambda: clock[0])
+    resource_control._write_state(store.root, {"reason": "memory_headroom_low", "blocked_at": 990.0,
+                                              "healthy_since": 1000.0})
+    assert decision(store, "collection", "cloud")["reason_code"] == "resource_recovery_cooldown"
+    clock[0] = 1031.0
+    assert admission_allowed(store, "collection") and admission_allowed(store, "analysis")
+
+
 def test_store_and_portable_backup_read_both_roots(tmp_path, monkeypatch):
     store = Store(tmp_path / "workbench")
     old = add(store, "blue")

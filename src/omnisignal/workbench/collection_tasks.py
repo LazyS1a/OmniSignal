@@ -258,7 +258,7 @@ def checkpoint(db, context, owner, *, stage, at, image_sha=None, byte_count=None
     return get_task(db, row["id"], owner)
 
 
-def reconcile(db, task_id, owner, *, expected_generation, at):
+def reconcile(db, task_id, owner, *, expected_generation, at, reopen=True):
     """Authoritative outcome lookup + generation revocation in one write txn.
 
     No receipt is not permission to resend until this transaction commits.
@@ -275,6 +275,8 @@ def reconcile(db, task_id, owner, *, expected_generation, at):
         return result
     _require(row["status"] == "reconciling" or (row["status"] == "uploading"
              and row["expires"] is not None and row["expires"] <= at), "task_not_reconcilable")
+    if not reopen:
+        return result
     db.execute("UPDATE collection_tasks SET generation=generation+1,status='ready',token_hash=NULL,"
                "expires=NULL,run_id=?,actor=?,updated_at=? WHERE id=? AND generation=?",
                (owner["run_id"], owner["actor"], at, task_id, expected_generation))

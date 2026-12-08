@@ -79,6 +79,9 @@ def install(app, store, policy_loader):
                 collection_tasks.get_task(db,data['args']['task_id'],owner)
                 check_claim(store,db,source,data['args']['task_id'])
             args=dict(data['args'])
+            if action=='reconcile':
+                from omnisignal.knowledge.resource_control import image_work_memory_block
+                args['reopen']=image_work_memory_block(store.root) is None
             if action in {'claim','reconcile','retry_preupload'}:
                 return getattr(collection_tasks,action)(db,args.pop('task_id'),owner,at=store.clock(),**args)
             if action=='checkpoint':

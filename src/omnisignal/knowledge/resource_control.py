@@ -184,6 +184,26 @@ def snapshot(root, *, required_bytes=RESERVATION_BYTES):
             'healthy_since': state.get('healthy_since'), 'observed_at': time.time()}
 
 
+def image_work_memory_block(root):
+    """Use the same cgroup headroom floor as the decode slot before claiming work."""
+    _, _, available, basis = _memory()
+    if basis != 'cgroup_v2':
+        return None
+    if available < MIN_DECODE_BYTES + RECOVERY_HEADROOM_BYTES:
+        return 'memory_headroom'
+    try:
+        state = _read_state(root)
+    except ResourceBlocked:
+        return None  # the decode slot still enforces its own persisted state
+    since = state.get('healthy_since')
+    # The first healthy decode-slot check starts the cooldown. The gate cannot
+    # block that check when no healthy sample has been recorded yet.
+    if state.get('reason') == 'memory_headroom_low' and since is not None:
+        if 0 <= time.time() - since < RECOVERY_SECONDS:
+            return 'resource_recovery_cooldown'
+    return None
+
+
 @contextmanager
 def image_slot(root, stage, *, required_bytes=RESERVATION_BYTES, wait_seconds=0):
     """Optional publication-only waiting surrounds admission, never the body.

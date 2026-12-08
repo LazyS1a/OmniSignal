@@ -279,10 +279,26 @@ def test_reconcile_does_not_repeat_committed_unknown_response(env):
         insert_legacy(db, owner)
         first = complete(db, context, owner)
     with tx(store) as db:
-        recovered = tasks.reconcile(db, context["task_id"], owner, expected_generation=1, at=NOW)
+        recovered = tasks.reconcile(db, context["task_id"], owner, expected_generation=1, at=NOW, reopen=False)
         assert recovered["receipt"] == first and recovered["generation"] == 1
     with tx(store) as db, pytest.raises(Conflict, match="not_claimable"):
         tasks.claim(db, context["task_id"], owner, expected_generation=1, at=NOW)
+
+
+def test_memory_deferral_keeps_the_same_unconfirmed_upload(env):
+    store, owner, _ = env
+    context = uploading(store, owner)
+    with tx(store) as db:
+        tasks.checkpoint(db, context, owner, stage="reconciling", at=NOW)
+        original = tasks.outcome(db, context["task_id"], owner)
+        events = db.execute("SELECT count(*) FROM collection_task_events").fetchone()[0]
+        for _ in range(3):
+            assert tasks.reconcile(db, context["task_id"], owner, expected_generation=1, at=NOW,
+                                   reopen=False) == original
+        assert db.execute("SELECT count(*) FROM collection_task_events").fetchone()[0] == events
+        assert original["generation"] == 1 and original["status"] == "reconciling"
+        resumed = tasks.reconcile(db, context["task_id"], owner, expected_generation=1, at=NOW)
+        assert resumed["generation"] == 2 and resumed["status"] == "ready"
 
 
 def test_reconcile_rollback_does_not_revoke_original_generation(env):
