@@ -65,6 +65,10 @@ class Spool:
                 db.execute("ALTER TABLE jobs ADD COLUMN rejection TEXT")
             if "preupload_hold" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute("ALTER TABLE jobs ADD COLUMN preupload_hold TEXT")
+            # Includes jobs created before local registration intents existed.
+            db.execute("""CREATE INDEX IF NOT EXISTS jobs_image_identity ON jobs(
+                source,json_extract(candidate,'$.meta.project_id'),json_extract(candidate,'$.image_identity'),
+                json_extract(candidate,'$.identity_version'),json_extract(candidate,'$.content_version'))""")
 
     @contextmanager
     def db(self):
@@ -131,10 +135,16 @@ class Spool:
             raise Backpressure("unsafe_spool_file")
         return path
 
-    def enqueue(self, task_id, source, candidate):
+    def _insert_candidate(self, db, task_id, source, candidate, state):
         encoded = json.dumps(candidate, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if len(encoded.encode()) > 16000:
             raise ValueError("candidate_too_large")
+        if db.execute("SELECT count(*) FROM jobs WHERE state NOT IN ('done','rejected')").fetchone()[0] >= self.max_pending:
+            raise Backpressure("pending_limit")
+        db.execute("""INSERT INTO jobs(task_id,source,candidate,state,created)
+            VALUES(?,?,?,?,coalesce((SELECT max(created)+1 FROM jobs),1))""", (task_id, source, encoded, state))
+
+    def enqueue(self, task_id, source, candidate):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM jobs WHERE task_id=?", (task_id,)).fetchone()
@@ -143,11 +153,34 @@ class Spool:
                     raise ValueError("candidate_source_conflict")
                 # Keep the original attempt metadata; do not swap signed URLs mid-flight.
                 return False
-            if db.execute("SELECT count(*) FROM jobs WHERE state NOT IN ('done','rejected')").fetchone()[0] >= self.max_pending:
-                raise Backpressure("pending_limit")
-            db.execute("INSERT INTO jobs(task_id,source,candidate,created) VALUES(?,?,?,coalesce((SELECT max(created)+1 FROM jobs),1))",
-                       (task_id, source, encoded))
+            self._insert_candidate(db, task_id, source, candidate, "pending")
             return True
+
+    def stage_registration(self, key, source, candidate):
+        """Reserve a slot and commit all restart inputs before any remote mutation."""
+        local_id = "register:" + key
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            found = db.execute("""SELECT * FROM jobs WHERE source=? AND json_extract(candidate,'$.meta.project_id')=?
+                    AND json_extract(candidate,'$.image_identity')=? AND json_extract(candidate,'$.identity_version')=?
+                    AND json_extract(candidate,'$.content_version')=?""", (
+                source, candidate["meta"]["project_id"], candidate["image_identity"],
+                candidate["identity_version"], candidate["content_version"])).fetchone()
+            if found:
+                return dict(found)
+            self._insert_candidate(db, local_id, source, candidate, "registering")
+            return dict(db.execute("SELECT * FROM jobs WHERE task_id=?", (local_id,)).fetchone())
+
+    def bind_registration(self, local_id, task_id):
+        """Atomically replace the intent key only after a matching server response."""
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""UPDATE jobs SET task_id=?,state='pending',error=NULL
+                WHERE task_id=? AND state='registering'""", (task_id, local_id))
+            row = db.execute("SELECT * FROM jobs WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise ValueError("missing_registration_intent")
+            return dict(row)
 
     def rows(self):
         with self.db() as db:

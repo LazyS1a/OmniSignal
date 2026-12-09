@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,8 +18,8 @@ NOW = 1800000000.0
 BASE = "/workbench/api"
 
 
-@pytest.fixture
-def env(tmp_path, monkeypatch):
+@contextmanager
+def local_workbench(tmp_path, monkeypatch):
     for name in ("OMNISIGNAL_WORKBENCH_COLLECTION_SOURCE_QUOTAS", "OMNISIGNAL_WORKBENCH_COLLECTION_RESERVATIONS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OMNISIGNAL_WORKBENCH_COLLECTION_DAILY_IMAGES", "500")
@@ -38,6 +39,12 @@ def env(tmp_path, monkeypatch):
         assert response.status_code == 200
         client.headers["x-csrf-token"] = response.json()["csrf_token"]
         yield app, client, clock
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    with local_workbench(tmp_path, monkeypatch) as state:
+        yield state
 
 
 def start(client, source="behance"):

@@ -448,7 +448,8 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 pipeline.pause()
             raise
         finally:windows['download'].append([begin-started,time.monotonic()-started])
-    pipeline=CollectorPipeline(spool,gateway,chunks,downloads=1,uploads=1,per_source=1)
+    pipeline=CollectorPipeline(spool,gateway,chunks,downloads=1,uploads=1,per_source=1,
+                               allow_registration=not claim.get('recovery_only'))
     def rows():
         with spool.db() as db:
             return [dict(r) for r in db.execute('SELECT * FROM jobs WHERE source=? ORDER BY created',(source,))]
@@ -467,6 +468,8 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
         return identities
     def confirm(records):
         for row in records:
+            if row['state']=='registering':
+                continue  # No server task ID until the durable registration intent is bound.
             holds.pop(row['task_id'],None)
             outcome=gateway.outcome(source,row['task_id'])
             try:

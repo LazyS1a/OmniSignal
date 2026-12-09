@@ -182,16 +182,21 @@ def outcome(db, task_id, owner):
             "receipt": None if receipt is None else {**dict(receipt), "created": bool(receipt["created"])}}
 
 
+def identity_key(source_id, *, project_id, image_identity, identity_version, content_version):
+    _require(_text(project_id) and _text(image_identity, 2048) and _text(identity_version, 64)
+             and _text(content_version), "invalid_task_identity")
+    # Deliberately independent of run/actor/time, so restarts do not create work.
+    return hashlib.sha256(json.dumps([source_id, project_id, identity_version,
+                                    image_identity, content_version], ensure_ascii=True,
+                                   separators=(",", ":")).encode()).hexdigest()
+
+
 def register(db, owner, *, project_id, image_identity, identity_version="v1",
              content_version="unversioned", at):
     _mutation(db, at)
     _active_owner(db, owner, at)
-    _require(_text(project_id) and _text(image_identity, 2048) and _text(identity_version, 64)
-             and _text(content_version), "invalid_task_identity")
-    # Deliberately independent of run/actor/time, so restarts do not create work.
-    key = hashlib.sha256(json.dumps([owner["source_id"], project_id, identity_version,
-                                    image_identity, content_version], ensure_ascii=True,
-                                   separators=(",", ":")).encode()).hexdigest()
+    key = identity_key(owner["source_id"], project_id=project_id, image_identity=image_identity,
+                       identity_version=identity_version, content_version=content_version)
     existing = db.execute("SELECT id FROM collection_tasks WHERE identity_key=?", (key,)).fetchone()
     if existing:
         return get_task(db, existing["id"], owner)

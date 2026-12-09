@@ -89,6 +89,44 @@ def test_failed_image_does_not_mark_project_seen_or_repeat_automatically(env,tmp
         assert state['cursor']['seen']==[] and state['cursor']['pending_index']==2
 
 
+@pytest.mark.parametrize("interruption", ["before_register", "after_commit", "wrong_identity"])
+def test_registration_recovers_from_just_the_spool_on_next_source_lease(env, tmp_path, monkeypatch, interruption):
+    import shutil
+    from omnisignal.workbench.collector_pipeline import GatewayError, HTTPGateway
+    from omnisignal.workbench.collector_spool import Spool
+    app, client, _ = env
+    disk = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: disk._replace(free=10 * 1024**3))
+    Reader.project_count = Reader.images_per_project = 1
+    original = HTTPGateway.task
+    def disrupt(gateway, source, action, args):
+        if action != "register":
+            return original(gateway, source, action, args)
+        if interruption == "before_register":
+            raise GatewayError("unreachable")
+        result = original(gateway, source, action, args)
+        if interruption == "after_commit":
+            raise GatewayError("response_lost")
+        return {**result, "identity_key": "wrong"}
+
+    monkeypatch.setattr(HTTPGateway, "task", disrupt)
+    enable(client)
+    first = run(env, tmp_path, 5)
+    assert first["report_confirmed"] and not first["receipts"] and not Reader.downloads
+    spool = Spool(tmp_path / "spool")
+    assert spool.counts() == {"registering": 1}
+    with app.state.store.db() as db:
+        assert db.execute("SELECT count(*) FROM collection_tasks").fetchone()[0] == (interruption != "before_register")
+    monkeypatch.setattr(HTTPGateway, "task", original)
+    Reader.fail_discovery = True
+    enable(client)
+    second = run(env, tmp_path, 5)
+    assert len(second["receipts"]) == 1 and Reader.downloads == [1] and spool.counts() == {"done": 1}, (second, spool.counts())
+    with app.state.store.db() as db:
+        assert db.execute("SELECT count(*) FROM collection_task_events WHERE action='registered'").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM collection_task_receipts").fetchone()[0] == 1
+
+
 def test_foreign_receipt_blocks_cursor_until_corrected(env, tmp_path, monkeypatch):
     from omnisignal.workbench.collector_pipeline import HTTPGateway
     app, client, _ = env

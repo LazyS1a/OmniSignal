@@ -17,7 +17,7 @@ from PIL import Image
 from omnisignal.knowledge.resource_control import image_slot, estimate_decode_bytes, ResourceBlocked
 
 from .collector_spool import Spool, Backpressure
-from .collection_tasks import ReceiptMismatch
+from .collection_tasks import EXTERNAL_SOURCES, PLAN_SOURCES, ReceiptMismatch, identity_key
 from .automatic_sources import SourceFailure
 
 
@@ -90,20 +90,19 @@ class HTTPGateway:
 
 class CollectorPipeline:
     def __init__(self, spool: Spool, gateway, download_chunks, *, downloads=1, uploads=1,
-                 per_source=1, queue_size=8, validate_image=None):
+                 per_source=1, queue_size=8, validate_image=None, allow_registration=True):
         if not (1 <= downloads <= 4 and 1 <= uploads <= 2 and 1 <= per_source <= 2 and 1 <= queue_size <= 20):
             raise ValueError("invalid_pipeline_limits")
         self.spool, self.gateway, self.download = spool, gateway, download_chunks
         self.downloads, self.uploads, self.per_source, self.queue_size = downloads, uploads, per_source, queue_size
         self.validate_image = validate_image
+        self.allow_registration = allow_registration
         self.decode_lock = threading.Lock()
         self.stop = threading.Event()
 
     def enqueue(self, source, *, meta, image_identity, identity_version="v1", content_version="unversioned", image_candidate=None):
-        external = frozenset({"huaban", "zcool", "behance"})
-        plan_sources = frozenset({"adsofbrands", "potw", "bpando", "itsnicethat"})
-        supported = getattr(self.gateway, "supported_sources", external)
-        if not isinstance(supported, frozenset) or not supported <= external | plan_sources:
+        supported = getattr(self.gateway, "supported_sources", EXTERNAL_SOURCES)
+        if not isinstance(supported, frozenset) or not supported <= EXTERNAL_SOURCES | PLAN_SOURCES:
             raise ValueError("invalid_pipeline_gateway_sources")
         if source not in supported or meta.get("source_id") != source:
             raise ValueError("unsupported_pipeline_source")
@@ -135,10 +134,36 @@ class CollectorPipeline:
         forbidden = {"task_context", "run_id", "lease_token", "token", "password", "cookie", "authorization"}
         if any(key.lower() in forbidden for key in meta):
             raise ValueError("candidate_contains_credentials")
-        task = self.gateway.task(source, "register", {"project_id": meta["project_id"], "image_identity": image_identity,
-                                "identity_version": identity_version, "content_version": content_version})
+        args = self._registration_args(candidate)
+        if source in EXTERNAL_SOURCES:
+            row = self.spool.stage_registration(identity_key(source, **args), source, candidate)
+            if row["state"] == "registering":
+                row = self._register_intent(row)
+            return row["task_id"]
+        # PlanExecutor already journals the candidate inside its plan/run transaction.
+        task = self.gateway.task(source, "register", args)
         self.spool.enqueue(task["id"], source, candidate)
         return task["id"]
+
+    @staticmethod
+    def _registration_args(candidate):
+        return {"project_id": candidate["meta"]["project_id"], "image_identity": candidate["image_identity"],
+                "identity_version": candidate["identity_version"], "content_version": candidate["content_version"]}
+
+    def _register_intent(self, row):
+        source = row["source"]
+        if not self.allow_registration or not self._allowed(source):
+            raise GatewayError("registration_paused")
+        args = self._registration_args(json.loads(row["candidate"]))
+        key = identity_key(source, **args)
+        if row["task_id"] != "register:" + key:
+            raise GatewayError("registration_identity_mismatch")
+        task = self.gateway.task(source, "register", args)
+        task_id = task.get("id")
+        if (task.get("identity_key") != key or task.get("source_id") != source
+                or not isinstance(task_id, str) or len(task_id) != 32 or any(c not in "0123456789abcdef" for c in task_id)):
+            raise GatewayError("registration_identity_mismatch")
+        return self.spool.bind_registration(row["task_id"], task_id)
 
     def pause(self):
         self.stop.set()
@@ -153,6 +178,9 @@ class CollectorPipeline:
         source, task_id = row["source"], row["task_id"]
         context = None
         try:
+            if row["state"] == "registering":
+                row = self._register_intent(row)
+                task_id = row["task_id"]
             outcome = self.gateway.outcome(source, task_id)
             if self.spool.confirm_import(row, outcome) is not None:
                 return None
@@ -283,6 +311,8 @@ class CollectorPipeline:
         with self.spool.runner(), ThreadPoolExecutor(self.downloads) as download_pool, ThreadPoolExecutor(self.uploads) as upload_pool:
             queues = defaultdict(deque)
             for row in self.spool.rows():
+                if row["state"] == "registering" and not self.allow_registration:
+                    continue
                 if sources is None or row["source"] in sources:
                     queues[row["source"]].append(row)
             sources = deque(queues)
