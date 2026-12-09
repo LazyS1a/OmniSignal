@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import io
+import hashlib
 
 import pytest
 from PIL import Image
@@ -8,7 +9,7 @@ from omnisignal.knowledge.resource_control import ResourceBlocked
 from omnisignal.workbench import image_storage as storage
 from omnisignal.workbench.backup_snapshot import backup
 from omnisignal.workbench.resource_execution import decision
-from omnisignal.workbench.store import Store
+from omnisignal.workbench.store import Conflict, Store
 
 UUID = "303b1717-735d-4356-9408-876d5a95a7da"
 
@@ -18,6 +19,38 @@ def add(store, color):
     Image.new("RGB", (160, 160), color).save(stream, "PNG")
     return store.import_asset({"source_url": "https://example.org/test", "title": "image"},
                               stream.getvalue(), deduplicate_images=True)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("location", ["legacy", "volume"])
+def test_import_refuses_same_size_corruption_without_recording_success(tmp_path, monkeypatch, registered, location):
+    store = Store(tmp_path / "workbench")
+    directory = store.images
+    if location == "volume":
+        directory = store.root / storage.MOUNT
+        directory.mkdir()
+        monkeypatch.setenv(storage.VOLUME_ENV, UUID)
+        @contextmanager
+        def mounted(legacy, expected):
+            yield directory
+        monkeypatch.setattr(storage, "checked_volume", mounted)
+        monkeypatch.setattr(storage, "_sync_directory", lambda _: None)
+    payload = io.BytesIO()
+    Image.new("RGB", (160, 160), "blue").save(payload, "PNG")
+    content = payload.getvalue()
+    meta = {"source_url": "https://example.org/a", "title": "fixture"}
+    if registered:
+        store.import_asset(meta, content, deduplicate_images=True)
+    file = directory / (hashlib.sha256(content).hexdigest() + ".png")
+    bad = bytes([content[0] ^ 1]) + content[1:]
+    file.write_bytes(bad)
+    with pytest.raises(Conflict, match="stored_original_sha_mismatch"):
+        store.import_asset({**meta, "source_url": "https://example.org/b"}, content, deduplicate_images=True)
+    assert file.read_bytes() == bad
+    with store.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == int(registered)
+        assert db.execute("SELECT COUNT(*) FROM audit WHERE action='import'").fetchone()[0] == int(registered)
+        assert db.execute("SELECT COUNT(*) FROM collection_task_receipts").fetchone()[0] == 0
 
 
 def test_absent_mount_preserves_legacy_reads_and_rejects_new_writes(tmp_path, monkeypatch):

@@ -16,7 +16,7 @@ import uuid
 
 from PIL import Image
 
-from .image_storage import image_path as stored_image_path, write_pair
+from .image_storage import image_path as stored_image_path, verify_original, write_pair
 from .filesystem_paths import sha256_file
 
 
@@ -297,10 +297,12 @@ class Store:
             if not existing and deduplicate_images:
                 existing = db.execute("SELECT document FROM assets WHERE json_extract(document,'$.sha256')=? LIMIT 1", (sha,)).fetchone()
             if existing:
+                saved = json.loads(existing[0])
+                require(saved.get("sha256") == sha, "stored_original_sha_mismatch")
+                verify_original(stored_image_path(self.images, saved["image_file"]), sha, len(content))
                 if collection_lease is not None:
                     local_agent.record_import(self, db, asset["source_id"], collection_lease,
-                                              sha, json.loads(existing[0])["id"], False)
-                saved = json.loads(existing[0])
+                                              sha, saved["id"], False)
                 relationships_and_task(saved, False)
                 return {**saved, "created": False}
             known_content = db.execute("SELECT 1 FROM assets WHERE json_extract(document,'$.sha256')=? LIMIT 1", (sha,)).fetchone()

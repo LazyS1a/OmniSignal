@@ -1,7 +1,9 @@
 """Resolve the original and thumbnail without changing stored filenames or URLs."""
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
+import stat
 import uuid
 
 from omnisignal.knowledge.resource_control import ResourceBlocked
@@ -86,9 +88,26 @@ def image_path(legacy, name):
     return path
 
 
-def _put(directory, name, content):
+def verify_original(path, expected_sha, expected_size):
+    """A successful import must refer to the bytes that readers will open."""
+    from .store import Conflict
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (stat.S_ISREG(info.st_mode) and info.st_size == expected_size
+                    and hashlib.file_digest(stream, "sha256").hexdigest() == expected_sha):
+                return
+    except OSError as exc:
+        raise Conflict("stored_original_unreadable") from exc
+    raise Conflict("stored_original_sha_mismatch")
+
+
+def _put(directory, name, content, expected_sha=None):
     path = _file_at(directory, name)
     if path.is_file():
+        if expected_sha is not None:
+            verify_original(path, expected_sha, len(content))
         return
     temporary = path.with_name(uuid.uuid4().hex + ".tmp")
     try:
@@ -110,13 +129,19 @@ def _sync_directory(directory):
 
 
 def write_pair(legacy, original, content, thumb, thumbnail):
+    # The caller names originals from the SHA of the verified incoming bytes.
+    sha = Path(original).stem
     expected = expected_volume(legacy)
     if expected is None:
-        _put(legacy, original, content)
+        _put(legacy, original, content, sha)
         _put(legacy, thumb, thumbnail)
         return
     with checked_volume(legacy, expected) as volume:
-        for name, data in ((original, content), (thumb, thumbnail)):
-            if not _file_at(legacy, name).is_file():
-                _put(volume, name, data)
+        legacy_original = _file_at(legacy, original)
+        if legacy_original.is_file():
+            verify_original(legacy_original, sha, len(content))
+        else:
+            _put(volume, original, content, sha)
+        if not _file_at(legacy, thumb).is_file():
+            _put(volume, thumb, thumbnail)
         _sync_directory(volume)
