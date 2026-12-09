@@ -115,7 +115,7 @@ def _sqlite_reader(path):
     return sqlite3.connect(uri + "?mode=ro", uri=True)
 
 
-def _verify_spool(root, files, name, store_db):
+def _verify_spool(root, files, name, store_db, expected):
     from .collection_tasks import confirmed_import, outcome
     from .collector_spool import MAX_IMAGE
 
@@ -125,6 +125,9 @@ def _verify_spool(root, files, name, store_db):
             WHERE state NOT IN ('done','rejected') AND
             (sha IS NOT NULL OR size IS NOT NULL OR state IN ('staged','uploading','unknown'))""")
         for task_id, source, state, sha, size, error in jobs:
+            bound = expected.pop(task_id, None)
+            if bound is not None and bound != (source, sha, size):
+                raise ValueError("暂存任务与工作台登记的图片摘要或长度不符")
             # A contradictory receipt can also arrive before the first download.
             if state == "unknown" and error == "receipt_mismatch" and sha is None and size is None:
                 continue
@@ -152,15 +155,29 @@ def _verify_spool(root, files, name, store_db):
                         if document.get("sha256") == sha and files.get("images/" + document["image_file"]) == sha:
                             continue
                 raise ValueError("暂存任务缺少可恢复的图片字节或匹配的已提交回执")
+        if expected:
+            raise ValueError("未结束的云端图片任务缺少暂存记录")
 
 
 def verify_spool_references(root, files):
-    ledgers = [name for name in files if name.startswith("collector-spool/") and name.endswith("/spool.sqlite3")]
-    if ledgers:
-        with closing(_sqlite_reader(root / "workbench.sqlite3")) as db:
-            db.row_factory = sqlite3.Row
-            for name in ledgers:
-                _verify_spool(root, files, name, db)
+    ledgers = {name for name in files if name.startswith("collector-spool/") and name.endswith("/spool.sqlite3")}
+    with closing(_sqlite_reader(root / "workbench.sqlite3")) as db:
+        db.row_factory = sqlite3.Row
+        expected = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_tasks'").fetchone():
+            # External executor spools live on a different host. Only cloud plans
+            # bind the server checkpoint to a required ledger in this snapshot.
+            tasks = db.execute("""SELECT id,plan_id,source_id,image_sha,byte_count FROM collection_tasks
+                WHERE owner_kind='plan_run' AND image_sha IS NOT NULL
+                    AND status NOT IN ('committed','duplicate','failed','cancelled')""")
+            for row in tasks:
+                namespace = hashlib.sha256(row["plan_id"].encode()).hexdigest()
+                name = f"collector-spool/{namespace}/spool.sqlite3"
+                expected.setdefault(name, {})[row["id"]] = (row["source_id"], row["image_sha"], row["byte_count"])
+        if expected.keys() - ledgers:
+            raise ValueError("未结束的云端图片任务缺少暂存数据库")
+        for name in ledgers:
+            _verify_spool(root, files, name, db, expected.get(name, {}))
 
 
 def verify_references(root, files):

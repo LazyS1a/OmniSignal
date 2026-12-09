@@ -75,6 +75,31 @@ def test_restore_recovers_fsynced_part_and_preserves_pre_download_receipt_hold(t
         assert (other["state"], other["error"], other["sha"]) == ("unknown", "receipt_mismatch", None)
 
 
+@pytest.mark.parametrize("damage", ["whole_ledger", "absent_row", "different_bytes"])
+def test_cloud_checkpoint_requires_its_own_spool_row_and_bytes(tmp_path, monkeypatch, damage):
+    from test_plan_pipeline import Fetcher, executor, process, start
+    from omnisignal.workbench.collector_pipeline import GatewayError
+    store = Store(tmp_path / "workbench", recover_publications=False)
+    plan, run = start(store)
+    worker = executor(store, plan, run, Fetcher())
+    def disconnected(*args):
+        raise GatewayError("unconfirmed_upload")
+    monkeypatch.setattr(worker.gateway, "upload", disconnected)
+    assert not process(worker, 1)["selected_candidates_acquired"]
+    backup(store.root, tmp_path / "before")
+    if damage == "whole_ledger":
+        worker.spool.path.unlink()
+    elif damage == "absent_row":
+        with worker.spool.db() as db:
+            db.execute("DELETE FROM jobs")
+    else:
+        row, = worker.spool.rows()
+        worker.spool.write(row["task_id"], [b"self-consistent but not the image staged at the server"])
+    with pytest.raises(ValueError, match="暂存"):
+        backup(store.root, tmp_path / "broken")
+    assert not (tmp_path / "broken").exists()
+
+
 def test_committed_receipt_and_original_recover_upload_without_spooled_bytes(env, tmp_path):
     from test_project_foundation_integration import image, post_image, start, upload_context
     app, client, _ = env
