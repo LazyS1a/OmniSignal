@@ -386,7 +386,7 @@ class ProjectRetry:
     budget) does not enter this receipt.
     """
     REASONS = frozenset({
-        "article_parse", "asset_ingest", "no_usable_images",
+        "article_parse", "asset_ingest", "no_usable_images", "identity_conflict",
         "outside_ad_project_scope", "ad_project_structure_changed", "ad_project_non_static_media", "ad_project_text_missing",
         "ad_project_text_out_of_bounds", "unsupported_ad_media_type", "ad_project_images_missing",
         "outside_project_scope", "project_structure_changed", "project_title_missing",
@@ -414,6 +414,10 @@ class ProjectRetry:
     def fail(self, reason):
         if reason not in self.REASONS:
             raise ValueError("invalid_project_retry_reason")
+        # v1 ledgers have a closed vocabulary. The run diagnostic records the
+        # specific conflict; earlier readers must still accept the backoff.
+        if reason == "identity_conflict":
+            reason = "article_parse"
         failures = min(1000, self.state["failures"] + 1 if self.state else 1)
         now = self.store.clock()
         self.state = {"failures": failures, "reason_code": reason, "last_attempt_at": now,

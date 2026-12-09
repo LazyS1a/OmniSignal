@@ -16,7 +16,7 @@ from urllib.parse import urljoin, urlsplit
 
 from lxml import html
 
-from omnisignal.knowledge.design_sources import canonical_url
+from omnisignal.knowledge.design_sources import canonical_url, require_article_identity
 from .sitemap import sitemap_records
 
 # Listing = the paginated archive. Page 1 is the site root; page N>1 lives at
@@ -169,6 +169,7 @@ def extract_article(document: bytes | str, url: str) -> dict:
     if not is_project(url):
         raise ValueError("outside_project_scope")
     page = html.fromstring(document)
+    require_article_identity(page, url, normalize_url=canonical_apex)
     articles = page.xpath("//article")
     if len(articles) != 1:
         raise ValueError("project_structure_changed")

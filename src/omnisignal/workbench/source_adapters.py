@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 from lxml import html
+from omnisignal.knowledge.design_sources import bound_page_declarations
 
 
 SOURCE_CONFIGS = {
@@ -217,11 +218,11 @@ we never scrape all feed/main images and accidentally ingest recommendations.
     doc = _document(document)
     def meta(name):
         return doc.xpath('//meta[@property=$name or @name=$name]/@content', name=name)
-    canonical = meta("og:url")
-    if canonical:
-        actual = project_identity(source, urljoin(project_url, canonical[0]))
-        if actual["project_id"] != identity["project_id"]:
-            raise SourceAdapterError("project_metadata_mismatch")
+    try:
+        bound_page_declarations(doc, project_url, identity["project_id"],
+                                lambda value: project_identity(source, value)["project_id"])
+    except ValueError:
+        raise SourceAdapterError("project_metadata_mismatch") from None
     title = meta("og:title")
     description = meta("og:description") or meta("description")
     return normalize_project(source, {"project_url": project_url, "title": title[0] if title else "",

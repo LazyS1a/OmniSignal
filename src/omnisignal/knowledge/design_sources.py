@@ -19,6 +19,40 @@ def canonical_url(url):
         raise ValueError("public_https_required")
     return urlunsplit((p.scheme, p.netloc.lower(), p.path.rstrip("/"), "", ""))
 
+def bound_page_declarations(doc, requested_url, expected, identity_key):
+    """Require every explicit canonical/OG declaration to name the requested project."""
+    matched = set()
+    for node in doc.xpath("//link[@rel] | //meta[@property or @name]"):
+        if node.tag == "link" and "canonical" in node.get("rel").lower().split():
+            kind = "canonical"
+            declared = node.get("href")
+        elif node.tag == "meta" and any(
+            node.get(attr, "").strip().lower() == "og:url" for attr in ("property", "name")
+        ):
+            kind = "og:url"
+            declared = node.get("content")
+        else:
+            continue
+        try:
+            value = (declared or "").strip()
+            parts = urlsplit(value)
+            if (parts.path and (not parts.scheme or parts.netloc)
+                    and identity_key(urljoin(requested_url, value)) == expected):
+                matched.add(kind)
+                continue
+        except ValueError:
+            pass
+        raise ValueError("identity_conflict")
+    return matched
+
+def require_article_identity(doc, requested_url, *, normalize_url=None):
+    def key(url):
+        canonical = canonical_url(url)
+        parsed = urlsplit(normalize_url(canonical) if normalize_url else canonical)
+        return parsed.hostname, parsed.path
+
+    bound_page_declarations(doc, requested_url, key(requested_url), key)
+
 def is_article(site, url):
     try:
         p = urlsplit(canonical_url(url))
@@ -43,6 +77,7 @@ def discover(site, document):
 def extract_article(site, document, url):
     if not is_article(site, url): raise ValueError("outside_article_scope")
     doc = html.fromstring(document)
+    require_article_identity(doc, url)
     roots = doc.cssselect(SOURCES[site]["selector"])
     if not roots: raise ValueError("article_structure_changed")
     root = roots[0]

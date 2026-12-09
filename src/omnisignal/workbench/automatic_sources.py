@@ -24,6 +24,7 @@ from urllib.robotparser import RobotFileParser
 import httpx
 from lxml import etree, html
 from PIL import Image
+from omnisignal.knowledge.design_sources import bound_page_declarations
 
 from .source_adapters import SOURCE_CONFIGS, SourceAdapterError, project_identity, _document
 from .sitemap import sitemap_records
@@ -143,11 +144,12 @@ def _meta(doc, name):
 
 def _bound_page(doc, source, url):
     identity = project_identity(source, url)
-    canonicals = _meta(doc, 'og:url') + doc.xpath('//link[@rel="canonical"]/@href')
-    for actual in canonicals:
-        if project_identity(source, urljoin(url, actual))['project_id'] != identity['project_id']:
-            raise SourceFailure('identity_conflict')
-    return identity, bool(canonicals)
+    try:
+        declarations = bound_page_declarations(doc, url, identity['project_id'],
+                                               lambda value: project_identity(source, value)['project_id'])
+    except ValueError:
+        raise SourceFailure('identity_conflict') from None
+    return identity, declarations
 
 
 def _candidate(url, source, basis):
@@ -309,10 +311,10 @@ def parse_huaban_detail(document, url, status=200):
     """Use only the requested Pin's declared original, never feed/recommendation images."""
     doc = page_document(document, url, 'huaban', status)
     try:
-        identity, _ = _bound_page(doc, 'huaban', url)
+        identity, declarations = _bound_page(doc, 'huaban', url)
     except SourceAdapterError:
         raise SourceFailure('identity_conflict') from None
-    if not doc.xpath('//link[@rel="canonical"]/@href'):
+    if 'canonical' not in declarations:
         raise SourceFailure('identity_unverified')
     raw = doc.xpath('//script[@id="__NEXT_DATA__"]/text()')
     try:
