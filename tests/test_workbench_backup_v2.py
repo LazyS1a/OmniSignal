@@ -15,6 +15,80 @@ from omnisignal.workbench.pipeline_control import read_config
 from omnisignal.workbench.store import Store
 from test_snapshot_v3 import synthetic_inputs
 from test_workbench_analysis import FakeProvider, prepared
+from test_project_foundation_integration import env
+
+
+@pytest.mark.parametrize("damage", ["missing", "wrong_bytes", "wrong_size"])
+def test_missing_or_invalid_staged_bytes_reject_backup_and_incomplete_restore(tmp_path, damage):
+    store = Store(tmp_path / "workbench")
+    spool = Spool(store.root / "collector-spool" / ("1" * 64), min_free=0)
+    spool.enqueue("stage", "behance", {})
+    spool.write("stage", [b"staged original"])
+    spool.update("stage", state="staged")
+    snapshot = backup(store.root, tmp_path / "snapshot")
+    staged = spool.file("stage")
+    name = f"collector-spool/{spool.root.name}/{staged.name}"
+    snapshot_blob = snapshot / name
+    manifest = json.loads((snapshot / "manifest.json").read_bytes())
+    if damage == "missing":
+        staged.unlink()
+        snapshot_blob.unlink()
+        del manifest["files"][name]
+    elif damage == "wrong_bytes":
+        staged.write_bytes(b"staged replaced")
+        snapshot_blob.write_bytes(staged.read_bytes())
+        manifest["files"][name] = backup_snapshot.sha256_file(snapshot_blob)
+    else:
+        spool.update("stage", size=999)
+        ledger = f"collector-spool/{spool.root.name}/{spool.path.name}"
+        with closing(sqlite3.connect(snapshot / ledger)) as db, db:
+            db.execute("UPDATE jobs SET size=999")
+        manifest["files"][ledger] = backup_snapshot.sha256_file(snapshot / ledger)
+    (snapshot / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="暂存任务"):
+        backup(store.root, tmp_path / "bad-snapshot")
+    with pytest.raises(ValueError, match="暂存任务"):
+        restore(snapshot, tmp_path / "bad-restore")
+    assert not (tmp_path / "bad-snapshot").exists()
+    assert not (tmp_path / "bad-restore").exists()
+
+
+def test_restore_recovers_fsynced_part_and_preserves_pre_download_receipt_hold(tmp_path):
+    store = Store(tmp_path / "workbench")
+    folder = "collector-spool/" + "1" * 64
+    spool = Spool(store.root / folder, min_free=0)
+    spool.enqueue("stage", "behance", {})
+    spool.write("stage", [b"recoverable part"])
+    spool.file("stage").rename(spool.file("stage", ".part"))
+    spool.update("stage", state="uploading")
+    spool.enqueue("other", "behance", {})
+    spool.hold_mismatched_receipt("other")
+    root = restore(backup(store.root, tmp_path / "snapshot"), tmp_path / "restored")
+    recovered = Spool(root / folder, min_free=0)
+    with recovered.runner():
+        stage, other = recovered.rows()
+        assert recovered.cached(stage) == b"recoverable part"
+        assert (other["state"], other["error"], other["sha"]) == ("unknown", "receipt_mismatch", None)
+
+
+def test_committed_receipt_and_original_recover_upload_without_spooled_bytes(env, tmp_path):
+    from test_project_foundation_integration import image, post_image, start, upload_context
+    app, client, _ = env
+    lease = start(client)
+    context = upload_context(client, lease)
+    assert post_image(client, lease, context=context).is_success
+    task_id = context["task_id"]
+    folder = "collector-spool/" + "a" * 64
+    spool = Spool(app.state.store.root / folder, min_free=0)
+    spool.enqueue(task_id, "behance", {})
+    spool.update(task_id, state="unknown", sha=hashlib.sha256(image(1)).hexdigest(), size=len(image(1)))
+    restored = restore(backup(app.state.store.root, tmp_path / "snapshot"), tmp_path / "restored")
+    recovered = Spool(restored / folder, min_free=0)
+    from omnisignal.workbench.collection_tasks import outcome
+    with Store(restored, recover_publications=False).db() as db:
+        owner = {"kind": "source_lease", "source_id": "behance", "actor": "operator", "run_id": lease["run_id"]}
+        receipt = recovered.confirm_import(recovered.rows()[0], outcome(db, task_id, owner))
+    assert receipt["created"] and recovered.counts() == {"done": 1}
 
 
 def test_restored_local_volume_verifies_scoped_snapshot_and_unknown_upload(tmp_path, monkeypatch):

@@ -6,6 +6,7 @@ is started. Spools belonging to other hosts require their own recovery point.
 """
 from contextlib import ExitStack, closing
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -114,6 +115,44 @@ def _sqlite_reader(path):
     return sqlite3.connect(uri + "?mode=ro", uri=True)
 
 
+def _verify_spool(root, files, name, store_db):
+    from .collection_tasks import confirmed_import, outcome
+    from .collector_spool import MAX_IMAGE
+
+    folder = name.rsplit("/", 1)[0]
+    with closing(_sqlite_reader(root / name)) as spool:
+        jobs = spool.execute("""SELECT task_id,source,state,sha,size,error FROM jobs
+            WHERE state NOT IN ('done','rejected') AND
+            (sha IS NOT NULL OR size IS NOT NULL OR state IN ('staged','uploading','unknown'))""")
+        for task_id, source, state, sha, size, error in jobs:
+            # A contradictory receipt can also arrive before the first download.
+            if state == "unknown" and error == "receipt_mismatch" and sha is None and size is None:
+                continue
+            if not isinstance(sha, str) or not re.fullmatch(SHA, sha) or type(size) is not int or not 0 < size <= MAX_IMAGE:
+                raise ValueError("暂存任务缺少有效的图片摘要或长度")
+            key = hashlib.sha256(task_id.encode()).hexdigest()
+            for suffix in (".blob", ".part"):
+                path = f"{folder}/{key}{suffix}"
+                if files.get(path) == sha and (root / path).stat().st_size == size:
+                    break
+            else:
+                # An upload may already have committed just before local cleanup.
+                # Only the original task's authoritative receipt can replace its bytes.
+                task = store_db.execute(
+                    "SELECT owner_kind,source_id,plan_id,run_id,actor FROM collection_tasks WHERE id=?", (task_id,)
+                ).fetchone()
+                if task and task["source_id"] == source:
+                    owner = {"kind": task["owner_kind"], "source_id": source, "run_id": task["run_id"], "actor": task["actor"]}
+                    if owner["kind"] == "plan_run":
+                        owner["plan_id"] = task["plan_id"]
+                    receipt = confirmed_import(outcome(store_db, task_id, owner), task_id, source, sha)
+                    if receipt:
+                        asset = store_db.execute("SELECT document FROM assets WHERE id=?", (receipt["asset_id"],)).fetchone()
+                        if asset and json.loads(asset["document"]).get("sha256") == sha:
+                            continue
+                raise ValueError("暂存任务缺少可恢复的图片字节或匹配的已提交回执")
+
+
 def verify_references(root, files):
     """Detect incomplete inventories even when all COPIED files hash correctly."""
     def require_hash(name, expected):
@@ -121,6 +160,10 @@ def verify_references(root, files):
             raise ValueError("备份引用的文件缺失、格式未支持或摘要不符")
 
     with closing(_sqlite_reader(root / "workbench.sqlite3")) as db:
+        db.row_factory = sqlite3.Row
+        for name in files:
+            if name.startswith("collector-spool/") and name.endswith("/spool.sqlite3"):
+                _verify_spool(root, files, name, db)
         for raw, in db.execute("SELECT document FROM assets"):
             asset = json.loads(raw)
             require_hash("images/" + asset["image_file"], asset["sha256"])
