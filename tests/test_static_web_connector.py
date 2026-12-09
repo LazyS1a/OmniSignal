@@ -50,6 +50,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return
 
         type(self).page_requests += 1
+        if type(self).mode in {"redirect", "rate_limit"}:
+            if type(self).mode == "redirect":
+                self.send_response(302)
+                self.send_header("Location", "/articles/one")
+            else:
+                self.send_response(429)
+                self.send_header("Retry-After", "1")
+            self.end_headers()
+            return
         if type(self).mode == "missing":
             self.send_response(404)
             self.end_headers()
@@ -222,6 +231,8 @@ def test_real_scrapy_worker_extracts_caches_and_archives_sanitized_html(tmp_path
     [
         ("robots_forbid", ErrorCategory.POLICY_VIOLATION),
         ("captcha", ErrorCategory.PERMISSION),
+        ("redirect", ErrorCategory.PERMISSION),
+        ("rate_limit", ErrorCategory.RATE_LIMIT),
         ("drift", ErrorCategory.SCHEMA_DRIFT),
     ],
 )
@@ -233,6 +244,8 @@ def test_barriers_and_structure_drift_stop_instead_of_bypass(
         with pytest.raises(ConnectorFailure) as raised:
             await connector.collect(CollectRequest(run_id=f"web-{mode}", limit=1))
         assert raised.value.category == category
+        if mode == "redirect":
+            assert FixtureHandler.page_requests == 1
         await connector.close()
 
     with fixture_server(mode) as base_url:

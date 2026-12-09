@@ -24,12 +24,12 @@ api = [
   "dlt==1.30.0",
 ]
 crawl = [
-  "Scrapy==2.18.0",
+  "Scrapy==2.20.0",
   "trafilatura==2.2.0",
 ]
 browser = [
   "playwright==1.62.0",
-  "Scrapy==2.18.0",
+  "Scrapy==2.20.0",
   "scrapy-playwright==0.0.48",
 ]
 signals = [
