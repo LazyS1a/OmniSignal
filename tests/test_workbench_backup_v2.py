@@ -49,6 +49,10 @@ def test_missing_or_invalid_staged_bytes_reject_backup_and_incomplete_restore(tm
         backup(store.root, tmp_path / "bad-snapshot")
     with pytest.raises(ValueError, match="暂存任务"):
         restore(snapshot, tmp_path / "bad-restore")
+    manifest["schema"] = 1
+    (snapshot / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="暂存任务"):
+        restore(snapshot, tmp_path / "bad-legacy-restore")
     assert not (tmp_path / "bad-snapshot").exists()
     assert not (tmp_path / "bad-restore").exists()
 
@@ -89,6 +93,9 @@ def test_committed_receipt_and_original_recover_upload_without_spooled_bytes(env
         owner = {"kind": "source_lease", "source_id": "behance", "actor": "operator", "run_id": lease["run_id"]}
         receipt = recovered.confirm_import(recovered.rows()[0], outcome(db, task_id, owner))
     assert receipt["created"] and recovered.counts() == {"done": 1}
+    spool.update(task_id, size=1)
+    with pytest.raises(ValueError, match="暂存任务"):
+        backup(app.state.store.root, tmp_path / "length-conflict")
 
 
 def test_restored_local_volume_verifies_scoped_snapshot_and_unknown_upload(tmp_path, monkeypatch):
