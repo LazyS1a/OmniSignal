@@ -652,6 +652,10 @@ class PublicReader:
                 raise SourceFailure('sitemap_structure_changed')
             shard = cursor.get('shard') if cursor.get('shard') in shards else shards[0]
             cursor['shard'] = shard
+            # Independent of the active archive position. Old v1 cursors
+            # have no watermark: only the current shard is known to them.
+            if not cursor.get('discovery_page'):
+                cursor['discovery_page'] = shard
         urls=[]; seen_urls=set()
         for url in self.xml(shard):
             try:
@@ -671,9 +675,28 @@ class PublicReader:
         if pending and pending in urls and pending not in selected:
             selected.insert(0,pending)
         if not selected and self.source == 'zcool':
-            index=shards.index(shard)
-            if index+1<len(shards):
-                cursor.update(shard=shards[index+1],anchor=None)
+            # Move only at a completed shard boundary. Visit newly listed
+            # months oldest-first so several months arriving together survive
+            # a restart. The one-item queue bookmarks unfinished backfill.
+            watermark = cursor['discovery_page']
+            newer = next((item for item in reversed(shards) if item > watermark), None)
+            older = shards[shards.index(shard) + 1:]
+            if newer:
+                cursor.setdefault('discovery_pages', older[:1])
+                cursor.update(shard=newer, discovery_page=newer, anchor=None)
+            elif 'discovery_pages' in cursor:
+                remaining = cursor['discovery_pages']
+                if remaining:
+                    # Index entries can disappear. Resume with the closest
+                    # remaining older shard, using only this fetched index.
+                    resume = next((item for item in shards if item <= remaining[0]), None)
+                    if resume:
+                        cursor.update(shard=resume, anchor=None)
+                        del cursor['discovery_pages']
+                    else:
+                        cursor['discovery_pages'] = []
+            elif older:
+                cursor.update(shard=older[0], anchor=None)
         return [{'source_url':url} for url in selected[:MAX_PROJECTS_PER_RUN]]
 
     def project(self, entry):

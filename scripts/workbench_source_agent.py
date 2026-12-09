@@ -187,7 +187,7 @@ def compact_cursor(cursor):
     # pages/history before sacrificing the current page or confirmed receipts.
     while len(json.dumps(cursor).encode())>14500 and cursor.get('discovery_seen'):
         cursor['discovery_seen'].pop(0)
-    while len(json.dumps(cursor).encode())>14500 and cursor.get('discovery_pages'):
+    while len(json.dumps(cursor).encode())>14500 and cursor.get('discovery_pages') and not cursor.get('shard'):
         cursor['discovery_pages'].pop()
     while len(json.dumps(cursor).encode())>14500 and cursor.get('failures'):
         cursor['failures'].pop(next(iter(cursor['failures'])))
@@ -546,7 +546,10 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                         for k in ('pending_url','pending_index','pending_images_hash','pending_confirmed'):cursor.pop(k,None)
                     continue
                 key=hashlib.sha256((('huaban-detail-v1:' if source=='huaban' else '')+entry['source_url']).encode()).hexdigest()[:24]
-                if key in known and entry['source_url']!=cursor.get('pending_url'):continue
+                if key in known and entry['source_url']!=cursor.get('pending_url'):
+                    if source=='zcool' and entry['source_url'] not in rechecks:
+                        cursor['anchor']=entry['source_url']
+                    continue
                 if quarantine is not None and entry['source_url'] not in rechecks and quarantine.blocked(entry['source_url']):
                     # Discovery position may pass a persistently blocked item;
                     # successful seen/receipts never include that item.
