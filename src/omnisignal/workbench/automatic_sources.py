@@ -367,6 +367,8 @@ def evidence(project, candidate, data):
 
 
 class PublicReader:
+    capture_project_snapshot = False
+
     def __init__(self, source, before_request=lambda: None, *, client=None, render=None):
         if source not in SOURCES:
             raise SourceFailure('unsupported_source')
@@ -710,7 +712,10 @@ class PublicReader:
             self._remember_discovery(document, entry['source_url'])
             return project
         document,status=self.page(entry['source_url'])
-        return (parse_zcool if self.source=='zcool' else parse_behance)(document,entry['source_url'],status)
+        project = (parse_zcool if self.source=='zcool' else parse_behance)(document,entry['source_url'],status)
+        if self.source == 'behance' and self.capture_project_snapshot:
+            project['source_capture'] = {'html': document, 'http_status': status}
+        return project
 
     def image(self, candidate):
         public_url(candidate['url'], HUABAN_HOSTS if self.source=='huaban' else SOURCE_CONFIGS[self.source]['image_hosts'])

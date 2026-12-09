@@ -11,6 +11,9 @@ import json
 
 from .source_completeness import digest
 
+MAX_CAPTURE_BYTES = 4_000_000
+MAX_CAPTURE_REQUEST_BYTES = 5_000_000
+
 
 def initialize_schema(db):
     db.execute('''CREATE TABLE IF NOT EXISTS project_source_snapshots(
@@ -45,7 +48,7 @@ def prepare(store, case_id, expected_revision, source_url, document, http_status
     from . import project_cases
     from .automatic_sources import parse_behance
     require(type(expected_revision) is int, 'project_revision_invalid')
-    require(isinstance(document, str) and 0 < len(document.encode()) <= 4_000_000, 'project_snapshot_page_size')
+    require(isinstance(document, str) and 0 < len(document.encode()) <= MAX_CAPTURE_BYTES, 'project_snapshot_page_size')
     require(type(http_status) is int and http_status == 200, 'project_snapshot_http_status')
     require(isinstance(source_url, str), 'project_snapshot_source_url')
     parsed = parse_behance(document, source_url, http_status)
@@ -100,17 +103,42 @@ def prepare(store, case_id, expected_revision, source_url, document, http_status
                 'evidence_origin': 'authenticated_operator_page_capture'}
 
 
-def register(store, case_id, expected_revision, source_url, document, http_status, actor):
+def register_leased_capture(store, data, actor):
+    """Resolve identity and revision from a project with real V2.2 import receipts."""
+    from .local_agent import validate_lease
+    from .source_adapters import project_identity
+    from .store import require
+    with store.db() as db:
+        validate_lease(store, db, 'behance', data, actor)
+        source = project_identity('behance', data['source_url'])
+        case = db.execute('''SELECT c.id,c.revision FROM project_cases c
+            JOIN project_source_projects p ON p.id=c.source_project_id
+            WHERE p.source_id='behance' AND p.native_project_id=? AND EXISTS(
+              SELECT 1 FROM collection_tasks t JOIN collection_task_receipts r ON r.task_id=t.id
+              JOIN project_case_members m ON m.case_id=c.id AND m.asset_id=r.asset_id AND m.image_sha=r.image_sha
+              WHERE t.owner_kind='source_lease' AND t.source_id=p.source_id AND t.project_id=?)''',
+            (source['native_id'], source['project_id'])).fetchone()
+        require(case is not None, 'project_snapshot_import_receipt_missing')
+    return register(store, case['id'], case['revision'], data['source_url'], data['html'],
+                    data['http_status'], actor, source_lease=data)
+
+
+def register(store, case_id, expected_revision, source_url, document, http_status, actor, *, source_lease=None):
     from .store import require
     from . import project_cases
     value = prepare(store, case_id, expected_revision, source_url, document, http_status)
     # Volatile page markup/time must not produce new case versions when the
     # identity, structural snapshot and retained content bindings did not change.
     sid = 'ps_' + digest({k:v for k,v in value.items() if k not in ('page_hash', 'expected_revision')})
+    if source_lease is not None:
+        value['evidence_origin'] = 'authenticated_collector_page_capture'
     value['content_key'] = sid
     at = datetime.fromtimestamp(store.clock(), timezone.utc).isoformat()
     with store.db() as db:
         db.execute('BEGIN IMMEDIATE')
+        if source_lease is not None:
+            from .local_agent import validate_lease
+            validate_lease(store, db, 'behance', source_lease, actor)
         case = project_cases.get_case(db, case_id)
         require(case['revision'] == expected_revision and relation_hash(case) == value['relation_hash'], 'project_revision_conflict')
         latest = db.execute('SELECT id,document FROM project_source_snapshots WHERE case_id=? ORDER BY rowid DESC LIMIT 1', (case_id,)).fetchone()

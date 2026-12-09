@@ -83,7 +83,8 @@ class WorkbenchClient:
             raise AgentFailure('login_protocol_error') from None
 
     def post(self, source, action, body):
-        if source not in SOURCES or action not in ('claim','heartbeat','assets','report'):
+        if source not in SOURCES or (action not in ('claim','heartbeat','assets','report')
+                                     and (source,action) != ('behance','source-snapshot')):
             raise AgentFailure('invalid_agent_endpoint')
         # Only explicit transient server rejection of lease maintenance is
         # retried. Claims/imports and transport-uncertain responses are not
@@ -363,6 +364,22 @@ def run_source(client, source, *, reader_factory=PublicReader, mode='legacy', sp
             'report_confirmed':True,'server_run':{k:(outcome.get('last_run') or {}).get(k) for k in ('status','ingested','duplicates')}}
 
 
+def record_behance_snapshot(client, project, lease, capture):
+    """Record the observed page once receipts exist; only safe summaries enter runner logs."""
+    from omnisignal.workbench.project_snapshots import MAX_CAPTURE_BYTES, MAX_CAPTURE_REQUEST_BYTES
+    payload = {**lease, 'source_url': project['source_url'], **capture}
+    if (len(capture['html'].encode()) > MAX_CAPTURE_BYTES or
+            len(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()) > MAX_CAPTURE_REQUEST_BYTES):
+        return {'project_id': project['project_id'], 'reason': 'capture_size_limit'}
+    ack = client.post('behance', 'source-snapshot', payload)
+    if (not isinstance(ack.get('id'), str) or not re.fullmatch(r'ps_[0-9a-f]{64}', ack['id']) or
+            ack.get('coverage_state') not in ('partial', 'snapshot_complete', 'truncated') or
+            type(ack.get('acquired_count')) is not int or ack['acquired_count'] < 0):
+        raise AgentFailure('snapshot_receipt_invalid')
+    return {'project_id': project['project_id'], 'id': ack['id'],
+            'coverage_state': ack['coverage_state'], 'acquired_count': ack['acquired_count']}
+
+
 def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=None, max_images=5, retry_preupload=None):
     """One explicitly bounded source lease; persistent tasks own image progress.
 
@@ -402,6 +419,7 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
     started=time.monotonic();windows={'download':[],'upload':[]};receipts={};reader=None
     admitted=0;backlog=False;diagnostic=None;browser_waiting=None;rejected={}
     holds={}
+    snapshots=[]
     control_revision=claim.get('control_revision')
     def heartbeat():
         nonlocal control_revision
@@ -495,6 +513,9 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 cursor['pending_confirmed']=sorted(confirmed)
     try:
         reader=reader_factory(source,before_request=heartbeat)
+        capture_enabled = source == 'behance' and claim.get('supports_project_snapshot') is True
+        if capture_enabled and isinstance(reader, PublicReader):
+            reader.capture_project_snapshot = True
         if retry_preupload is not None:
             selected=next((r for r in rows() if r['task_id']==retry_preupload and r['state'] in ('blocked','pending','rejected')),None)
             if selected is None:raise AgentFailure('retry_spool_task_not_found')
@@ -614,6 +635,9 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 index=0
                 while index<len(ids) and ids[index] in confirmed|terminal:index+=1
                 cursor['pending_index']=index
+                capture = project.pop('source_capture', None)
+                if capture_enabled and capture and confirmed.intersection(ids):
+                    snapshots.append(record_behance_snapshot(client, project, lease, capture))
                 if index<len(ids):
                     backlog=True
                     if unresolved():raise AgentFailure('pipeline_recovery_pending')
@@ -658,7 +682,7 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                     'stage_windows':windows,'report_confirmed':False,'report_error':str(exc)}
         raise
     return {'source':source,'mode':'v22','run_id':lease['run_id'],'status':report['status'],'error':report.get('error'),
-            'diagnostic':diagnostic,
+            'diagnostic':diagnostic, 'source_snapshots':snapshots,
             'registered_or_recovered':admitted,'receipts':receipts,'spool_states':spool.counts(),
             'terminal_rejected':rejected, 'preupload_holds':{k:v['reason'] for k,v in holds.items()},
             'project_blocks':quarantine.records() if quarantine is not None else [],
