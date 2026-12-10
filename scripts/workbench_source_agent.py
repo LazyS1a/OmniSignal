@@ -84,7 +84,7 @@ class WorkbenchClient:
 
     def post(self, source, action, body):
         if source not in SOURCES or (action not in ('claim','heartbeat','assets','report')
-                                     and (source,action) != ('behance','source-snapshot')):
+                                     and action != 'source-snapshot'):
             raise AgentFailure('invalid_agent_endpoint')
         # Only explicit transient server rejection of lease maintenance is
         # retried. Claims/imports and transport-uncertain responses are not
@@ -365,14 +365,14 @@ def run_source(client, source, *, reader_factory=PublicReader, mode='legacy', sp
             'report_confirmed':True,'server_run':{k:(outcome.get('last_run') or {}).get(k) for k in ('status','ingested','duplicates')}}
 
 
-def record_behance_snapshot(client, project, lease, capture):
+def record_source_snapshot(client, source, project, lease, capture):
     """Record the observed page once receipts exist; only safe summaries enter runner logs."""
     from omnisignal.workbench.project_snapshots import MAX_CAPTURE_BYTES, MAX_CAPTURE_REQUEST_BYTES
     payload = {**lease, 'source_url': project['source_url'], **capture}
     if (len(capture['html'].encode()) > MAX_CAPTURE_BYTES or
             len(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()) > MAX_CAPTURE_REQUEST_BYTES):
         return {'project_id': project['project_id'], 'reason': 'capture_size_limit'}
-    ack = client.post('behance', 'source-snapshot', payload)
+    ack = client.post(source, 'source-snapshot', payload)
     if (not isinstance(ack.get('id'), str) or not re.fullmatch(r'ps_[0-9a-f]{64}', ack['id']) or
             ack.get('coverage_state') not in ('partial', 'snapshot_complete', 'truncated') or
             type(ack.get('acquired_count')) is not int or ack['acquired_count'] < 0):
@@ -553,7 +553,7 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 cursor['pending_confirmed']=sorted(confirmed)
     try:
         reader=reader_factory(source,before_request=heartbeat)
-        capture_enabled = source == 'behance' and claim.get('supports_project_snapshot') is True
+        capture_enabled = claim.get('supports_project_snapshot') is True
         if capture_enabled and isinstance(reader, PublicReader):
             reader.capture_project_snapshot = True
         if retry_preupload is not None:
@@ -680,7 +680,7 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 cursor['pending_index']=index
                 capture = project.pop('source_capture', None)
                 if capture_enabled and capture and confirmed.intersection(ids):
-                    snapshots.append(record_behance_snapshot(client, project, lease, capture))
+                    snapshots.append(record_source_snapshot(client, source, project, lease, capture))
                 if index<len(ids):
                     backlog=True
                     if unresolved():raise AgentFailure('pipeline_recovery_pending')

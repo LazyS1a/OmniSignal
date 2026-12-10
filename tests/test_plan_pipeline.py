@@ -73,6 +73,11 @@ def test_four_cloud_sources_use_real_plan_owner_and_receipts(env, source):
     assert result['selected_candidates_acquired']
     assert result['coverage']['verified_count'] == 5
     assert result['project_complete'] is False
+    assert result['source_snapshot'] == 'recorded'
+    with store.db() as db:
+        proof = json.loads(db.execute('SELECT document FROM project_source_snapshots').fetchone()[0])
+    assert proof['manifest']['coverage_state'] != 'snapshot_complete'
+    assert proof['proof']['source_id'] == source
     assert result['imported'] == 1  # same SHA, five task receipts
     with store.db() as db:
         assert db.execute('SELECT count(*) FROM collection_task_receipts').fetchone()[0] == 5

@@ -750,10 +750,12 @@ class PublicReader:
             document, status = self.page(entry['source_url'])
             project = parse_huaban_detail(document, entry['source_url'], status)
             self._remember_discovery(document, entry['source_url'])
+            if self.capture_project_snapshot:
+                project['source_capture'] = {'html': document, 'http_status': status}
             return project
         document,status=self.page(entry['source_url'])
         project = (parse_zcool if self.source=='zcool' else parse_behance)(document,entry['source_url'],status)
-        if self.source == 'behance' and self.capture_project_snapshot:
+        if self.capture_project_snapshot:
             project['source_capture'] = {'html': document, 'http_status': status}
         return project
 

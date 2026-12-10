@@ -200,7 +200,7 @@ def _claim(store, source, body, actor):
         state.update(lease=lease, run_now=False, claimed_at=lease["started_at"])
         _write(store, db, source, state, actor, "local_agent_run_claimed", {"run_id": lease["run_id"], "executor_id": executor})
         return {**_public(store, db, source, state), "should_run": True, "reason": "claimed", "run_id": lease["run_id"], "supports_preupload_holds": True,
-                "supports_project_snapshot": source == 'behance',
+                "supports_project_snapshot": source in SOURCES,
                 "lease_token": token, "lease_expires_at": _iso(lease["expires"]), "max_images": MAX_RUN_IMAGES,
                 "remaining": quota["remaining"], "cursor": state["cursor"], "recovery_only": recovery_only}
 

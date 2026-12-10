@@ -445,6 +445,14 @@ class AutoEditorial:
                     config = self.configuration()
                     interval = config["interval_seconds"] if config else interval
                     self.tick()
+                    if config and config['enabled'] and not self._stop.is_set():
+                        from .case_qualification import recheck_next
+                        try:
+                            recheck_next(self.store, policy=config.get('publication_authorized'),
+                                         publication_root=self.publication_root)
+                        except (ValueError, OSError) as error:
+                            import logging
+                            logging.getLogger(__name__).warning('case qualification deferred (%s)', type(error).__name__)
                 except Exception:
                     # Do not leak provider bodies/materials or convert an error
                     # into a retry of a billable model request.

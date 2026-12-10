@@ -52,15 +52,16 @@ def install(app, store, policy_loader):
     async def source_snapshot(case_id:str,request:Request,identity=Depends(auth.operator)):
         from .project_snapshots import MAX_CAPTURE_REQUEST_BYTES, register
         data=await body(request,MAX_CAPTURE_REQUEST_BYTES)
-        require(set(data)=={'expected_revision','source_url','html','http_status'},'invalid_project_snapshot_request')
-        return await run_in_threadpool(register,store,case_id,data['expected_revision'],data['source_url'],data['html'],data['http_status'],identity['actor'])
+        require(set(data) - {'roles'} == {'expected_revision','source_url','html','http_status'},'invalid_project_snapshot_request')
+        return await run_in_threadpool(register,store,case_id,data['expected_revision'],data['source_url'],data['html'],data['http_status'],identity['actor'],roles=data.get('roles'))
 
-    @app.post(BASE+'/local-agent/behance/source-snapshot')
-    async def collected_snapshot(request:Request,identity=Depends(auth.operator)):
+    @app.post(BASE+'/local-agent/{source}/source-snapshot')
+    async def collected_snapshot(source:str,request:Request,identity=Depends(auth.operator)):
         from .project_snapshots import MAX_CAPTURE_REQUEST_BYTES, register_leased_capture
+        if source not in local_agent.SOURCES: raise HTTPException(404,'未知来源')
         data=await body(request,MAX_CAPTURE_REQUEST_BYTES)
         require(set(data)=={'run_id','lease_token','source_url','html','http_status'},'invalid_project_snapshot_request')
-        snapshot=await run_in_threadpool(register_leased_capture,store,data,identity['actor'])
+        snapshot=await run_in_threadpool(register_leased_capture,store,data,identity['actor'],source)
         return {'id':snapshot['id'],'coverage_state':snapshot['manifest']['coverage_state'],
                 'acquired_count':snapshot['acquired_count']}
 

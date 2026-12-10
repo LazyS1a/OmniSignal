@@ -331,9 +331,33 @@ class PlanExecutor:
         # this work cursor. Project completeness remains a separate state.
         selected = {c['key'] for c in manifest['candidates']}
         verified = {r['candidate_key'] for r in result['records'].get(project_id, []) if r['state'] == 'verified'}
+        snapshot_status = None
+        if verified & selected and isinstance(self.gateway, PlanGateway) and self.gateway.active(self.source):
+            from .project_snapshots import MAX_CAPTURE_BYTES, register
+            from .store import Conflict
+            try:
+                page = document.decode('utf-8') if isinstance(document, bytes) else document
+                if len(page.encode()) > MAX_CAPTURE_BYTES:
+                    snapshot_status = 'capture_size_limit'
+                else:
+                    with self.store.db() as db:
+                        case = db.execute('''SELECT c.id,c.revision FROM project_cases c JOIN
+                            project_source_projects p ON c.source_project_id=p.id
+                            WHERE p.source_id=? AND p.native_project_id=?''', (self.source,identity[1])).fetchone()
+                    if case is not None:
+                        register(self.store,case['id'],case['revision'],source_url,page,200,'collector',
+                                 plan_owner=self.gateway.owner,observation=manifest)
+                        snapshot_status = 'recorded'
+            except UnicodeError:
+                snapshot_status = 'capture_encoding_unsupported'
+            except Conflict as error:
+                if str(error) != 'project_revision_conflict':
+                    raise
+                # Keep the project cursor until this capture is recorded against its latest revision.
+                raise GatewayError('project_revision_conflict') from error
         quality_rejected = {r['candidate_key'] for r in result['records'].get(project_id, [])
                             if r['state'] == 'rejected' and r.get('reason') == 'confirmed_preupload_image_quality'}
-        return {**result, 'manifest': manifest, 'coverage': coverage,
+        return {**result, 'manifest': manifest, 'coverage': coverage, 'source_snapshot': snapshot_status,
                 'selected_candidates_acquired': bool(selected) and selected <= verified,
                 'selected_candidates_resolved': bool(selected) and selected <= verified | quality_rejected,
                 'quality_rejected_count': len(selected & quality_rejected),
