@@ -393,8 +393,12 @@ class PublicReader:
         if source not in SOURCES:
             raise SourceFailure('unsupported_source')
         self.source, self.before_request = source, before_request
-        self.proxy = source_proxy(source)
-        options = {'proxy': self.proxy, 'trust_env': False} if self.proxy else {}
+        transport = os.getenv('OMNISIGNAL_SOURCE_TRANSPORT', 'moli')
+        if transport not in ('moli', 'public-http'):
+            raise SourceFailure('source_transport_invalid')
+        self.direct = transport == 'public-http'
+        self.proxy = None if self.direct else source_proxy(source)
+        options = {'trust_env': False} if self.direct else ({'proxy': self.proxy, 'trust_env': False} if self.proxy else {})
         self.client = client or httpx.Client(timeout=25, follow_redirects=False, headers={'User-Agent': USER_AGENT}, **options)
         self._owns_client = client is None
         self.render = render or self._moli
@@ -527,7 +531,12 @@ class PublicReader:
         if origin not in self.rules:
             try:
                 raw = robots_text(self._get(origin+'/robots.txt', 512*1024).decode('utf-8-sig'))
-            except (SourceFailure, UnicodeError, ValueError):
+            except (SourceFailure, UnicodeError, ValueError) as error:
+                if self.direct:
+                    # A refused/unavailable policy ends the attempt on this route.
+                    if isinstance(error, SourceFailure) and str(error).startswith('robots_'):
+                        raise
+                    raise SourceFailure('robots_unavailable') from None
                 # Same normal browser and declared collector identity as page
                 # requests. No rule bypass, cookie extraction or challenge solving.
                 self._before(origin+'/robots.txt')
@@ -643,9 +652,18 @@ class PublicReader:
 
     def page(self, url):
         public_url(url, SOURCE_CONFIGS[self.source]['page_hosts'])
-        self.check(url); self._before(url)
+        self.check(url)
         with self.timed('render'):
-            document, status = self.render(url)
+            if self.direct:
+                # These three parsers consume declared HTML/embedded project data.
+                # _get applies the lease, DNS, size and redirect policy exactly once.
+                try:
+                    document, status = self._get(url, MAX_HTML).decode('utf-8-sig'), 200
+                except UnicodeError:
+                    raise SourceFailure('invalid_document') from None
+            else:
+                self._before(url)
+                document, status = self.render(url)
         page_document(document, url, self.source, status)
         return document, status
 

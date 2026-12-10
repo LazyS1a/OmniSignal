@@ -1,0 +1,62 @@
+name: omni-collectors
+x-worker: &worker
+  image: ${COLLECTOR_IMAGE:?expected immutable image ID}
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpus: 0.40
+  mem_limit: 768m
+  memswap_limit: 768m
+  pids_limit: 64
+  stop_grace_period: 2m
+  tmpfs: ["/tmp:size=32m,mode=1777,noexec,nosuid,nodev"]
+  environment:
+    OMNI_VOLUME_UUID: ${VOLUME_UUID:?required}
+    OMNI_BASE: ${WORKBENCH_ORIGIN:?required}
+  logging:
+    driver: json-file
+    options: {max-size: 5m, max-file: "3"}
+x-login: &login
+  type: bind
+  source: ${LOGIN_FILE:?required}
+  target: /run/secrets/workbench-login
+  read_only: true
+  bind: {create_host_path: false}
+x-decode: &decode
+  type: bind
+  source: ${COLLECTOR_DATA:?required}/decode-slot
+  target: /state/.resource-control-v1/decode-slot
+  bind: {create_host_path: false}
+services:
+  huaban:
+    <<: *worker
+    command: ["huaban"]
+    volumes:
+      - type: bind
+        source: ${COLLECTOR_DATA}/huaban
+        target: /state
+        bind: {create_host_path: false}
+      - *decode
+      - *login
+  behance:
+    <<: *worker
+    command: ["behance"]
+    volumes:
+      - type: bind
+        source: ${COLLECTOR_DATA}/behance
+        target: /state
+        bind: {create_host_path: false}
+      - *decode
+      - *login
+  zcool:
+    <<: *worker
+    command: ["zcool"]
+    volumes:
+      - type: bind
+        source: ${COLLECTOR_DATA}/zcool
+        target: /state
+        bind: {create_host_path: false}
+      - *decode
+      - *login
