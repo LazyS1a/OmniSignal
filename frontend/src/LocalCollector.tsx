@@ -117,7 +117,7 @@ export default function LocalCollector({ canEdit, revision }: { canEdit: boolean
   return <section className="daily-pilot local-collectors" aria-labelledby="local-collector-title">
     <div className="daily-pilot-heading">
       <div><h2 id="local-collector-title">自动采集</h2>
-        <p className="daily-pilot-schedule">在这里管理花瓣、站酷与 Behance。采集由已接入的电脑执行，电脑和网络需保持在线。</p></div>
+        <p className="daily-pilot-schedule">在这里查看花瓣、站酷和 Behance 的连接状态，按来源暂停或恢复采集。</p></div>
       {quota && <span className="daily-pilot-state">全来源今日新增 {quota.used} / {quota.target || '不限'} 张</span>}
     </div>
     <div className="source-collectors-grid">

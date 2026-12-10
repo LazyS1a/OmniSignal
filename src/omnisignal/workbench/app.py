@@ -365,8 +365,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         return {"items":operational_sources(store,worker_enabled=bool(app.state.collector))+(legacy_sources() if include_internal else [])}
 
     # --- Local collector control plane -------------------------------------
-    # The site rejects the datacenter IP, so an operator machine is the dumb
-    # executor. All switches, cadence and state live here, not on that machine.
+    # Source workers acquire the same leases whether deployed locally or on a server.
     @app.get(BASE+"/local-agent/{source}")
     def local_agent_state(source:str,identity=Depends(auth.principal)):
         from . import local_agent
