@@ -9,9 +9,9 @@ export default function SourceOverview({sources}:{sources:Source[]}) {
    const time=local?shanghaiTime:dateLabel;
    return <article className="source-operation" key={source.id} data-source-id={source.id}>
     <div className="source-operation-title"><h3>{source.label}</h3><span className={`tag ${status?.state==='running'?'brand':''}`}>{status?.label||'运行状态未知'}</span></div>
-    <p className="muted source-operation-description">{local?'由已接入的电脑执行，图片写入本工作台；状态以实际运行记录为准。':source.description?.replaceAll('已验证','已提供适配')||'等待来源说明'}</p>
+    <p className="muted source-operation-description">{local?'此来源由独立执行器采集，工作台记录入库回执。':source.description?.replaceAll('已验证','已提供适配')||'等待来源说明'}</p>
     <dl className="source-operation-facts">
-     <div><dt>{local?'本机自动任务':'采集计划'}</dt><dd>{local?(status?.local_agent_enabled?'已开启':'已暂停'):status?`${status.plan_count} 个 / ${status.enabled_plan_count} 个启用`:'未知'}</dd></div>
+     <div><dt>{local?'自动采集任务':'采集计划'}</dt><dd>{local?(status?.local_agent_enabled?'已开启':'已暂停'):status?`${status.plan_count} 个 / ${status.enabled_plan_count} 个启用`:'未知'}</dd></div>
      <div><dt>今日新增入池</dt><dd>{status?.today.imported??'未知'}{status?.today.imported!==null&&status?.today.imported!==undefined?' 张':''}</dd></div>
      <div><dt>最近采集</dt><dd>{status?.last_collection_at?time(status.last_collection_at):'尚无运行记录'}</dd></div>
      <div><dt>访问会话</dt><dd>{status?.session.label||'状态未知'}</dd></div>

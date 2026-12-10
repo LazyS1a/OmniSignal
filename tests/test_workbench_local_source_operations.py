@@ -42,6 +42,7 @@ def test_configured_but_disconnected_executor_not_ready(tmp_path, monkeypatch):
     result = state(tmp_path, monkeypatch, {"enabled": True, "executor_connected": False,
         "last_run": {"status": "ok", "ingested": 9}})
     assert result["state"] == "worker_unavailable"
+    assert result["label"] == "来源执行器未连接，请检查执行器服务"
     assert result["session"]["state"] == "unknown"
 
 
@@ -49,3 +50,4 @@ def test_paused_source_is_not_running_even_if_lease_still_finishing(tmp_path, mo
     result = state(tmp_path, monkeypatch, {"enabled": False, "executor_connected": True,
         "active_run": {"run_id": "pending-finish"}})
     assert result["state"] == "paused"
+    assert result["label"] == "自动采集已暂停"

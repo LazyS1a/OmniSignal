@@ -40,7 +40,7 @@ const collectorErrors = new Map<string, string>([
   ['robots_denied', '目标页面被采集规则禁止'],
   ['robots_access_challenge', '规则地址返回验证页'],
   ['robots_network_error', '规则读取网络失败'],
-  ['browser_not_found', '本机浏览器执行程序未找到'],
+  ['browser_not_found', '执行器缺少浏览器程序'],
   ['browser_timeout', '浏览器访问超时'],
   ['browser_network_error', '浏览器请求网络失败'],
   ['browser_response_invalid', '浏览器返回格式无效'],
@@ -72,7 +72,7 @@ export function collectorStatus(state: CollectorState | null) {
   if (state.active_run || state.waiting_reason === 'run_in_flight') return view('采集中', '当前任务完成后再安排下一轮。', false, true);
   if (state.waiting_reason === 'source_share_reserved' || state.quota?.reservation_waiting) return view('等待共享名额释放', `正在给其他来源预留采集机会，${shanghaiTime(state.quota?.reservation_release_at)} 释放未用名额。`);
   if (quotaExhausted) return view('今日额度已用完', '额度按北京时间每日更新。');
-  if (!state.executor_connected) return view(state.last_seen_at ? '执行器离线' : '等待执行器接入', '请保持已接入的电脑与网络在线。', true);
+  if (!state.executor_connected) return view(state.last_seen_at ? '执行器离线' : '等待执行器接入', '请检查该来源的执行器服务及其到工作台的网络连接。', true);
   if (state.run_now) return view('等待领取', '已提交单轮任务，执行器会自动领取。');
   if (state.waiting_reason === 'not_due') return view('等待下次检查', `按每 ${state.interval_minutes} 分钟检查新素材。`);
   if (state.waiting_reason === 'ready') return view('等待执行器领取', '连接正常，下一次轮询会检查新素材。');
