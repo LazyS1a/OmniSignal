@@ -159,7 +159,7 @@ def test_io_retry_rechecks_image_and_never_bypasses_quality_gates(tmp_path, monk
     assert auto.tick()["reviewed"] == 0
     (store.images / item["image_file"]).write_bytes(b"changed synthetic image")
     now[0] += 60
-    assert auto.tick()["blocked_reasons"] == {"manual_review_required": 1}
+    assert auto.tick()["blocked_reasons"] == {"image_changed": 1}
     assert auto.tick()["reviewed"] == 0 and provider.calls == 1
     with store.db() as db:
         assert db.execute("SELECT outcome FROM auto_editorial_outcomes").fetchone()[0] == "manual_required"

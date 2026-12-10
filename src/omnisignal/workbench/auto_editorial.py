@@ -19,7 +19,7 @@ import threading
 
 from omnisignal.knowledge.release import KnowledgeError, _lock, read_latest
 from .publishing import publish_store_assets, publication_snapshot_ids, select_capacity_batch, CAPACITY_FAILURES, current_publication_latest, publication_signed_exists
-from .review import apply_automated_review, fresh_review, validate_automated_quality
+from .review import apply_automated_review, fresh_review, review_blocker, validate_automated_quality
 from .store import Conflict, asset_row_consistent, encode, require, stamp
 from .taxonomy import fresh_taxonomy
 from .publication_use import ensure_table, permits_internal_delivery, validate_policy, library_recipient, target_delivered
@@ -247,7 +247,7 @@ class AutoEditorial:
                     reasons["failed_job_needs_explicit_retry" if job and job["status"] in {"failed", "interrupted"} else "waiting_or_stale_job"] += 1
                     continue
                 if prior and prior["outcome"] == "manual_required" and not specialized:
-                    reasons["manual_review_required"] += 1
+                    reasons["manual_review_required" if prior["reason"] == "freshness_or_quality_gate" else prior["reason"]] += 1
                     continue
                 if prior and prior["outcome"] == "exception_held" and hold and hold[0] == fingerprint:
                     reasons[prior["reason"]] += 1
@@ -270,10 +270,9 @@ class AutoEditorial:
                 except OSError:
                     reasons[self._record_local_io_failure(asset, job_id)] += 1
                     continue
-                except (Conflict, KeyError, TypeError):
-                    reason = "content_quality_attention" if specialized else "manual_review_required"
-                    self._record(asset, "exception_held" if specialized else "manual_required",
-                                 reason if specialized else "freshness_or_quality_gate")
+                except (Conflict, KeyError, TypeError) as error:
+                    reason = review_blocker(error, "content_quality_attention" if specialized else "manual_review_required")
+                    self._record(asset, "exception_held" if specialized else "manual_required", reason)
                     if specialized:
                         with self.store.db() as db:
                             db.execute("INSERT OR REPLACE INTO auto_editorial_quality_holds VALUES(?,?,?,?)", (*review_identity, fingerprint))

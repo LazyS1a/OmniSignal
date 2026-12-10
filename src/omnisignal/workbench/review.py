@@ -118,6 +118,51 @@ def fresh_review(asset):
     return review
 
 
+# Narrow exception for a local material inference. Unrecognized wording stays
+# on hold; a material caveat alone cannot establish the classification basis.
+_UNCERTAINTY = re.compile(r"无法判断|无法确定|无法确认|无法识别|无法辨认|不确定|待确认|可能是")
+_MATERIAL_CAVEAT = re.compile(r"(?:包装|外盒|盒身|标签|瓶身|海报)?(?:的)?(?:材质|材料|纸材|纸张|用纸)"
+                              r"(?:尚不确定|不确定|待确认|无法确定|未知|可能是(?:纸(?:板|张|质)?|卡纸|牛皮纸|塑料|金属|玻璃))")
+_CRITICAL_UNKNOWN = re.compile(r"(?:无法(?:识别|辨认|判断|确定|确认)|不确定)(?:该图|画面|图片|图中|是否|其|为|是|属于|的)*"
+                               r"(?:主体|主视觉|广告|海报|包装|媒介|行业|品牌)|"
+                               r"(?:主体|媒介|行业|品牌)(?:身份|归属)?(?:无法(?:识别|辨认|判断|确定)|不确定)")
+_REVIEW_CODES = frozenset({"uncertain_kind", "uncertain_subject_or_classification", "uncertain_classification_evidence",
+    "uncertain_decision_evidence", "unsupported_brand_identity", "taxonomy_visual_evidence_required",
+    "taxonomy_industry_or_medium_missing", "insufficient_summary", "insufficient_design",
+    "stale_suggestion", "stale_or_uncompleted_job", "qwen_model_required", "analysis_permission_required",
+    "revision_changed", "image_changed", "human_review_required"})
+
+
+def review_blocker(error, default):
+    from .suggestion_contract import SuggestionError
+    if isinstance(error, SuggestionError):
+        return error.diagnostic["path"] + "." + error.diagnostic["code"]
+    message = str(error)
+    if message == "请明确核对至少一个行业和一个媒介；未知分类请保留待处理":
+        return "taxonomy_industry_or_medium_missing"
+    return message if message in _REVIEW_CODES else default
+
+
+def evidence_blocker(clean, taxonomy, asset, *, legacy):
+    reason, note = clean["reason"], taxonomy["note"]
+    if any(_CRITICAL_UNKNOWN.search(value) for value in (reason, note, clean["description"], clean["design"]["imagery"])):
+        return "uncertain_subject_or_classification"
+    brand = clean["brand"].strip().casefold()
+    if brand and brand not in {"未知", "无", "未识别", "不详", "unknown", "n/a"}:
+        # Source metadata is independent of the model's own OCR and rationale.
+        if not any(brand in str(asset.get(field) or "").casefold() for field in ("title", "description", "brand")):
+            return "unsupported_brand_identity"
+    if legacy:
+        clauses = re.split(r"[，,。；;！？!?\n]", note)
+        visual_basis = any(re.search(r"图|画面|可见", text) and not _UNCERTAINTY.search(text)
+                           and len(text.strip()) >= 10 for text in clauses)
+        for field, code in ((note, "uncertain_classification_evidence"), (reason, "uncertain_decision_evidence")):
+            for text in re.split(r"[，,。；;！？!?\n]", field):
+                if _UNCERTAINTY.search(text) and not (visual_basis and _MATERIAL_CAVEAT.fullmatch(text.strip())):
+                    return code
+    return None
+
+
 def automated_candidate(db, asset, job_id):
     """Conservative acceptance gate, not a claim of human or quality certification."""
     from .taxonomy import validated_taxonomy
@@ -139,10 +184,9 @@ def automated_candidate(db, asset, job_id):
     taxonomy = validated_taxonomy(clean["taxonomy"])
     require(len(taxonomy["note"]) >= 10 and re.search(r"图|画面|可见", taxonomy["note"]) is not None,
             "taxonomy_visual_evidence_required")
-    # V2 separates local unknowns from unsupported identity/classification. A
-    # sentence such as "材料未知" must not reject an otherwise usable design.
-    if details is None:
-        require(not any(word in clean["reason"] + taxonomy["note"] for word in ("无法判断", "无法确定", "不确定", "待确认", "可能是")), "uncertain_evidence")
+    blocker = evidence_blocker(clean, taxonomy, asset, legacy=details is None)
+    if blocker:
+        raise Conflict(blocker)
     require(len(clean["description"].strip()) >= 12 and re.search(r"[\u3400-\u9fff]", clean["description"])
             and len(clean["reason"].strip()) >= 10, "insufficient_summary")
     placeholders = {"图中未体现", "无法判断", "未知", "不适用", "无", "none", "n/a"}
