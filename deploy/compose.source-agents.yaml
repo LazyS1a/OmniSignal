@@ -1,6 +1,7 @@
 name: omni-collectors
 x-worker: &worker
-  image: ${COLLECTOR_IMAGE:?expected immutable image ID}
+  image: ${COLLECTOR_IMAGE:?required verified local image}
+  pull_policy: never
   init: true
   restart: unless-stopped
   read_only: true
@@ -26,7 +27,7 @@ x-login: &login
   bind: {create_host_path: false}
 x-decode: &decode
   type: bind
-  source: ${COLLECTOR_DATA:?required}/decode-slot
+  source: ${DECODE_SLOT:?required workbench decode lock directory}
   target: /state/.resource-control-v1/decode-slot
   bind: {create_host_path: false}
 services:

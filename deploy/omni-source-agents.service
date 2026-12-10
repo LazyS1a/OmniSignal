@@ -1,0 +1,21 @@
+[Unit]
+Description=Omni cloud source agents
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/omnisignal-data
+ConditionPathExists=/etc/omnisignal/cloud-collectors/active/collector.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/etc/omnisignal/cloud-collectors/active
+EnvironmentFile=/etc/omnisignal/cloud-collectors/active/collector.env
+ExecStartPre=/usr/bin/findmnt --noheadings --mountpoint /srv/omnisignal-data --source UUID=${VOLUME_UUID} --output TARGET
+ExecStart=/usr/bin/docker compose --env-file collector.env -f compose.source-agents.yaml up -d --pull never --no-build huaban behance
+ExecStop=/usr/bin/docker compose --env-file collector.env -f compose.source-agents.yaml stop huaban behance
+TimeoutStartSec=120
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target
