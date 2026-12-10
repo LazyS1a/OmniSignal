@@ -126,7 +126,7 @@ _MATERIAL_CAVEAT = re.compile(r"(?:包装|外盒|盒身|标签|瓶身|海报)?(?
 _CRITICAL_UNKNOWN = re.compile(r"(?:无法(?:识别|辨认|判断|确定|确认)|不确定)(?:该图|画面|图片|图中|是否|其|为|是|属于|的)*"
                                r"(?:主体|主视觉|广告|海报|包装|媒介|行业|品牌)|"
                                r"(?:主体|媒介|行业|品牌)(?:身份|归属)?(?:无法(?:识别|辨认|判断|确定)|不确定)")
-_REVIEW_CODES = frozenset({"uncertain_kind", "uncertain_subject_or_classification", "uncertain_classification_evidence",
+_REVIEW_CODES = frozenset({"uncertain_kind", "uncertain_evidence", "uncertainty_in_reason", "uncertainty_in_taxonomy", "uncertainty_in_reason_and_taxonomy", "uncertain_subject_or_classification", "uncertain_classification_evidence",
     "uncertain_decision_evidence", "unsupported_brand_identity", "taxonomy_visual_evidence_required",
     "taxonomy_industry_or_medium_missing", "insufficient_summary", "insufficient_design",
     "stale_suggestion", "stale_or_uncompleted_job", "qwen_model_required", "analysis_permission_required",
@@ -143,15 +143,37 @@ def review_blocker(error, default):
     return message if message in _REVIEW_CODES else default
 
 
+def brand_evidence(suggestion, asset):
+    """Model OCR is a visual clue only. A missing mention is never a contradiction."""
+    def normalized(text):
+        return " ".join(text.casefold().split()) if isinstance(text, str) else ""
+
+    unknown = {"", "未知", "无", "未识别", "不详", "unknown", "n/a"}
+    brand = normalized(suggestion.get("brand"))
+    result = {"claimed": brand not in unknown, "visual": "unknown", "source": "unknown"}
+    if not result["claimed"]:
+        return result
+    # Avoid counting e.g. 'art' inside 'carton' as a brand mention.
+    token = re.compile(r"(?<![a-z0-9])" + re.escape(brand) + r"(?![a-z0-9])")
+    if token.search(normalized(suggestion.get("ocr_text"))):
+        result["visual"] = "model_ocr_mention"
+    source_brand = normalized(asset.get("brand"))
+    if source_brand not in unknown:
+        result["source"] = "declared_match" if source_brand == brand else "conflict"
+    elif any(token.search(normalized(asset.get(k))) for k in ("title", "description")):
+        result["source"] = "text_mention"
+    return result
+
+
 def evidence_blocker(clean, taxonomy, asset, *, legacy):
     reason, note = clean["reason"], taxonomy["note"]
     if any(_CRITICAL_UNKNOWN.search(value) for value in (reason, note, clean["description"], clean["design"]["imagery"])):
         return "uncertain_subject_or_classification"
-    brand = clean["brand"].strip().casefold()
-    if brand and brand not in {"未知", "无", "未识别", "不详", "unknown", "n/a"}:
-        # Source metadata is independent of the model's own OCR and rationale.
-        if not any(brand in str(asset.get(field) or "").casefold() for field in ("title", "description", "brand")):
-            return "unsupported_brand_identity"
+    brand = brand_evidence(clean, asset)
+    if brand["source"] == "conflict":
+        return "brand_evidence_conflict"
+    if brand["claimed"] and brand["visual"] == "unknown" and brand["source"] == "unknown":
+        return "brand_evidence_unknown"
     if legacy:
         clauses = re.split(r"[，,。；;！？!?\n]", note)
         visual_basis = any(re.search(r"图|画面|可见", text) and not _UNCERTAINTY.search(text)
@@ -184,9 +206,19 @@ def automated_candidate(db, asset, job_id):
     taxonomy = validated_taxonomy(clean["taxonomy"])
     require(len(taxonomy["note"]) >= 10 and re.search(r"图|画面|可见", taxonomy["note"]) is not None,
             "taxonomy_visual_evidence_required")
-    blocker = evidence_blocker(clean, taxonomy, asset, legacy=details is None)
-    if blocker:
-        raise Conflict(blocker)
+    if details is None:
+        markers = ("无法判断", "无法确定", "不确定", "待确认", "可能是")
+        # Preserve the production predicate, including its original concatenation.
+        if any(word in clean["reason"] + taxonomy["note"] for word in markers):
+            in_reason = any(word in clean["reason"] for word in markers)
+            in_note = any(word in taxonomy["note"] for word in markers)
+            if in_reason and in_note:
+                raise Conflict("uncertainty_in_reason_and_taxonomy")
+            if in_reason:
+                raise Conflict("uncertainty_in_reason")
+            if in_note:
+                raise Conflict("uncertainty_in_taxonomy")
+            raise Conflict("uncertain_evidence")
     require(len(clean["description"].strip()) >= 12 and re.search(r"[\u3400-\u9fff]", clean["description"])
             and len(clean["reason"].strip()) >= 10, "insufficient_summary")
     placeholders = {"图中未体现", "无法判断", "未知", "不适用", "无", "none", "n/a"}

@@ -106,6 +106,22 @@ class AutoEditorial:
             db.execute("INSERT OR REPLACE INTO auto_editorial_outcomes VALUES(?,?,?,?,?,?)",
                        (asset["id"], asset["revision"], asset.get("analysis_job_id") or "none", outcome, reason, stamp()))
 
+    def _shadow_review(self, asset, job, live_reason, specialized):
+        """Append an observation after the live decision; never enqueue or edit an asset."""
+        from .review import brand_evidence, evidence_blocker
+        import logging
+        import sqlite3
+        try:
+            suggestion = json.loads(job["suggestion"])
+            details = {"job_id": job["id"], "revision": asset["revision"], "sha256": asset["sha256"],
+                       "live_reason": live_reason, "brand": brand_evidence(suggestion, asset),
+                       "shadow_evidence_blocker": evidence_blocker(suggestion, suggestion["taxonomy"],
+                                                                  asset, legacy=not specialized)}
+            with self.store.db() as db:
+                self.store.audit(db, asset["id"], ACTOR, "review_evidence_shadow_v1", details)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:
+            logging.getLogger(__name__).warning("review shadow unavailable (%s)", type(error).__name__)
+
     def _record_local_io_failure(self, asset, job_id):
         """Bound local rechecks of the same paid result; never call the model."""
         identity = (asset["id"], asset["revision"], job_id)
@@ -264,15 +280,18 @@ class AutoEditorial:
                 attempted += 1
                 review_identity = (asset["id"], asset["revision"], job_id)
                 try:
+                    review_input = asset
                     asset = apply_automated_review(self.store, asset["id"], asset["revision"], job_id)
                     self._clear_local_retry(review_identity)
                     result["reviewed"] += 1
+                    self._shadow_review(review_input, job, "accepted", specialized)
                 except OSError:
                     reasons[self._record_local_io_failure(asset, job_id)] += 1
                     continue
                 except (Conflict, KeyError, TypeError) as error:
                     reason = review_blocker(error, "content_quality_attention" if specialized else "manual_review_required")
                     self._record(asset, "exception_held" if specialized else "manual_required", reason)
+                    self._shadow_review(asset, job, reason, specialized)
                     if specialized:
                         with self.store.db() as db:
                             db.execute("INSERT OR REPLACE INTO auto_editorial_quality_holds VALUES(?,?,?,?)", (*review_identity, fingerprint))

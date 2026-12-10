@@ -151,11 +151,10 @@ reason 明确区分图中直接观察与推断；无法辨认的文字和品牌�
 必须逐图分类，不能凭网站、来源栏目或其他图片猜行业与媒介。没有任务依据时 task=[]。
 行业或媒介不能判断时对应数组=[]，并设 kind=uncertain，不用 other 或 digital 强行补齐。
 【分类输出形状】以下仅演示 JSON 类型，不是本图分类答案：
-{"taxonomy":{"tags":{"industry":["beauty"],"medium":["packaging"],"task":[]},"note":"填写本张图片的分类依据"}}
-未知分类仍须返回顶层 taxonomy 字段，保留三个数组，并在 note 中说明缺少哪些可见依据。
+{"tags":{"industry":["beauty"],"medium":["packaging"],"task":[]},"note":"填写本张图片的分类依据"}
+未知分类的结构为：{"tags":{"industry":[],"medium":[],"task":[]},"note":"说明本张图片中缺少哪些依据"}。
 三个分组即使只有一个标签也必须是字符串数组；不能返回字符串、null、ID到中文的对象或含对象的数组。
 返回前检查 taxonomy.tags.industry、taxonomy.tags.medium、taxonomy.tags.task 都是数组，元素都是下方字典的 ID。
-材质、纸张无法确认时，只在 limitations 说明该细节；主体和分类缺少依据时明确说明。行业 ID 不得从媒介或任务字典借用。为完整输出 JSON，每个设计字段保持一句简短观察，避免重复 OCR 和来源描述。
 不决定权限或人工审核状态。本结果只是待复核建议，不代表广告效果或投放事实。
 以下是供选择 ID 的字典，不是输出格式，不得把整个字典或 ID到中文的映射复制进 tags：""" + json.dumps({group: {key: value["label"] for key, value in choices.items()}
                        for group, choices in TAXONOMY.items()}, ensure_ascii=False)
