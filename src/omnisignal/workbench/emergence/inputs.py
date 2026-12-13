@@ -15,12 +15,14 @@ def digest(value):
 
 def material(db, asset_id):
     row = db.execute("SELECT * FROM inspiration_decisions WHERE asset_id=?", (asset_id,)).fetchone()
-    if not row or row["action"] == "archive":
+    if not row:
         return None
     pair = index.current(db, row)
     if not pair:
         return None
     asset, card = pair
+    if row["action"] == "archive" and (card["job_id"] or card["observations"]):
+        return None
     card = supplement(db, asset, card)
     if (
         not card

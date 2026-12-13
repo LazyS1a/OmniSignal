@@ -28,7 +28,7 @@ def readiness(db, store, analysis, worker_enabled):
         """SELECT i.asset_id FROM inspiration_decisions i
         LEFT JOIN em_supplements s ON s.asset=i.asset_id
         JOIN analysis_details d ON d.job_id=coalesce(json_extract(i.card,'$.job_id'),s.job)
-        WHERE i.action!='archive'"""
+        WHERE i.action!='archive' OR s.asset IS NOT NULL"""
     )
     return {
         "worker_enabled": worker_enabled,

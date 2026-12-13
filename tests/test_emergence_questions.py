@@ -265,17 +265,17 @@ def test_generic_colour_and_sharpness_alone_do_not_wake():
                                  {"observations": {}})
 
 
-def test_legacy_card_needs_explicit_current_supplement(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing", [False, True])
+def test_legacy_card_needs_explicit_current_supplement(tmp_path, monkeypatch, missing):
     from omnisignal.workbench.emergence.inputs import material
     from omnisignal.workbench.emergence.supplements import approve
     from omnisignal.workbench.store import Conflict, Store
-    import pytest
 
     monkeypatch.setenv("OMNISIGNAL_WORKBENCH_MODEL_DAILY_REQUEST_LIMIT", "20")
     store = Store(tmp_path / "trial")
     asset = store.import_asset({"title": "测试包装", "source_url": "https://example.invalid/test"}, image(1))
     aid = asset["id"]
-    design = {key: {"text": text, "kind": "visual_observation" if index < 5 else "analysis_inference"}
+    design = {key: {"text": text, "kind": "visual_observation" if not missing and index < 5 else "analysis_inference"}
               for index, (key, text) in enumerate(envelope()["result"]["design"].items())}
     asset = store.review(aid, {"expected_revision": 1, "status": "accepted", "kind": "reference",
                               "permissions": {"analysis": "allowed", "display": "allowed", "export": "unknown"},
@@ -298,4 +298,5 @@ def test_legacy_card_needs_explicit_current_supplement(tmp_path, monkeypatch):
     remove(store, asset)
     with store.db() as db:
         assert not db.execute("SELECT * FROM em_supplements").fetchall()
+        assert db.execute("SELECT count(*) FROM em_events WHERE kind='invalidated'").fetchone()[0] == 1
         assert material(db, aid) is None

@@ -3,7 +3,7 @@
 from ..design_skills import require_publishable_details
 from ..filesystem_paths import sha256_file
 from ..image_storage import image_path
-from ..inspiration_methods import current
+from ..inspiration_methods import actionable, current
 from ..review import completed_source_job
 from ..store import require
 
@@ -41,8 +41,11 @@ def approve(store, asset_id, revision, job_id, details_sha256, *, actor):
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM inspiration_decisions WHERE asset_id=? AND revision=?",
                          (asset_id, revision)).fetchone()
-        pair = current(db, row) if row and row["action"] != "archive" else None
+        pair = current(db, row) if row else None
         require(pair and not pair[1]["job_id"], "仅可补充当前无模型来源的有效整理卡")
+        # Only fill missing observations. Never revive a duplicate or rejected idea.
+        require(row["action"] != "archive" or (not pair[1]["observations"] and actionable(pair[1])),
+                "该整理卡未通过做法筛选")
         asset = pair[0]
         path = image_path(store.images, asset["image_file"])
         require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 10 * 1024 * 1024

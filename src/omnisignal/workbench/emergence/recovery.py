@@ -124,7 +124,7 @@ def repair_events(store):
         db.execute("BEGIN IMMEDIATE")
         return db.execute(
             """INSERT INTO em_events(kind,ref,revision) SELECT 'review',i.asset_id,i.revision
-            FROM inspiration_decisions i WHERE action!='archive' AND NOT EXISTS(SELECT 1 FROM em_events e
+            FROM inspiration_decisions i WHERE (action!='archive' OR EXISTS(SELECT 1 FROM em_supplements s WHERE s.asset=i.asset_id)) AND NOT EXISTS(SELECT 1 FROM em_events e
             WHERE e.kind='review' AND e.ref=i.asset_id AND e.revision=i.revision)"""
         ).rowcount
 

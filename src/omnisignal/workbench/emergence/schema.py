@@ -9,6 +9,9 @@ def initialize(db):
         """CREATE TABLE IF NOT EXISTS em_supplements(asset TEXT PRIMARY KEY, revision INTEGER NOT NULL,
             job TEXT NOT NULL UNIQUE, digest TEXT NOT NULL)""",
         """CREATE TRIGGER IF NOT EXISTS em_supplement_removed AFTER DELETE ON inspiration_decisions BEGIN
+            INSERT INTO em_events(kind,ref,revision)
+                SELECT 'invalidated',asset,revision FROM em_supplements
+                WHERE asset=OLD.asset_id AND OLD.action='archive';
             DELETE FROM em_supplements WHERE asset=OLD.asset_id; END""",
         """CREATE TABLE IF NOT EXISTS em_events(id INTEGER PRIMARY KEY, kind TEXT NOT NULL,
             ref TEXT NOT NULL, revision INTEGER NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP)""",

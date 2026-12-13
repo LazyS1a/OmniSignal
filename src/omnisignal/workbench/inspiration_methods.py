@@ -141,6 +141,13 @@ def current(db, row):
     return (asset, card) if card is not None and encode(card) == row["card"] else None
 
 
+def actionable(card):
+    method = card["method"].strip("。 .")
+    return (len(tokens(method)) >= 3 and method not in _GENERIC and not _NO_IDEA.search(method)
+            and all(tokens(card[k]) and not _NO_IDEA.search(card[k]) for k in ("task", "applicability"))
+            and bool(card["limitations"].strip()))
+
+
 def index_asset(db, asset):
     """Run in the caller's immediate transaction, including migration/backfill."""
     if not eligible(asset):
@@ -156,9 +163,7 @@ def index_asset(db, asset):
         return
     action, reason, mid = "archive", "当前观察不足以支持有适用条件和边界的具体做法。", None
     method = card["method"].strip("。 .")
-    if (card["observations"] and len(tokens(method)) >= 3 and method not in _GENERIC and not _NO_IDEA.search(method)
-            and all(tokens(card[k]) and not _NO_IDEA.search(card[k]) for k in ("task", "applicability"))
-            and card["limitations"].strip()):
+    if card["observations"] and actionable(card):
         terms = tokens(card["task"]) | tokens(method) | tokens(card["applicability"])
         for hit in rank(db, terms):
             row = db.execute("SELECT * FROM inspiration_decisions WHERE asset_id=?", (hit["asset_id"],)).fetchone()
