@@ -118,6 +118,22 @@ def test_pressure_persists_and_requires_healthy_cooldown(tmp_path, monkeypatch):
     assert rc.snapshot(tmp_path)['protection_reason'] is None
 
 
+def test_darwin_image_admission_reads_page_size_and_fails_closed(monkeypatch):
+    samples = iter([
+        "1638400", "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 5.\nPages inactive: 12.\nPages speculative: 10.\n",
+        "1638400", "Pages free: 5.",
+        "1638400", "(page size of 16384 bytes)\nPages free: 101.\nPages inactive: 12.",
+    ])
+    monkeypatch.setattr(rc.subprocess, "check_output", lambda *a, **kw: next(samples))
+    assert rc._darwin_memory() == (1638400, 83*16384, 17*16384, "darwin_vm_stat")
+    for _ in range(2):
+        assert rc._darwin_memory() == (None, None, None, "unknown")
+    def timeout(*args, **kwargs):
+        raise rc.subprocess.TimeoutExpired("vm_stat", 2)
+    monkeypatch.setattr(rc.subprocess, "check_output", timeout)
+    assert rc._darwin_memory() == (None, None, None, "unknown")
+
+
 def test_unknown_memory_and_low_disk_fail_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(rc, '_memory', lambda: (None, None, None, 'unknown'))
     with pytest.raises(rc.ResourceBlocked, match='memory_observation_unknown'):

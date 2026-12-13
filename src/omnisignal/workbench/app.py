@@ -88,6 +88,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     pilot=DailyPilot(store,analysis,policy_path=os.getenv("OMNISIGNAL_WORKBENCH_DAILY_PILOT_CONFIG"))
     from .auto_editorial import AutoEditorial
     editorial=AutoEditorial(store,analysis,policy_path=os.getenv("OMNISIGNAL_WORKBENCH_AUTO_EDITORIAL_CONFIG"))
+    from .emergence.worker import Worker as EmergenceWorker
+    emergence = EmergenceWorker(store)
     enabled=start_worker if start_worker is not None else os.getenv("OMNISIGNAL_WORKBENCH_WORKER","false")=="true"
 
     @asynccontextmanager
@@ -110,11 +112,13 @@ def create_app(root=None, *, start_worker=None, frontend=None):
             analysis.start()
             editorial.start()
             pilot.start()
+            emergence.start()
             app.state.collector=worker
         try:
             yield
         finally:
             if enabled:
+                emergence.stop()
                 pilot.stop()
                 editorial.stop()
                 analysis.stop()
@@ -133,6 +137,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     install_operations_api(app,store,editorial,body)
     from .project_api import install as install_project_api
     install_project_api(app,store,editorial.configuration)
+    from .emergence.api import install as install_emergence_api
+    install_emergence_api(app, store, editorial.configuration, body, analysis)
     from .feed import router as feed_router
     app.include_router(feed_router(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published")))))
     app.include_router(feed_router(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published"))),
@@ -224,6 +230,19 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         from omnisignal.knowledge.taxonomy import TAXONOMY, TAXONOMY_VERSION
         return {"version": TAXONOMY_VERSION, "groups": TAXONOMY}
 
+    @app.get(BASE+"/inspiration-methods")
+    def inspiration_methods(q: str = Query("", max_length=200), identity=Depends(auth.principal)):
+        from .inspiration_methods import search
+        return search(store, q.strip())
+
+    @app.get(BASE+"/inspiration-sample")
+    def inspiration_sample(images: str | None = Query(None, max_length=256), identity=Depends(auth.principal)):
+        from .inspiration_sample import UnknownSampleImage, preview
+        try:
+            return preview(images)
+        except UnknownSampleImage as error:
+            raise HTTPException(422, str(error)) from error
+
     @app.get(BASE+"/assets")
     def assets(status:str="accepted", q:str=Query("",max_length=200), purpose:str="",
                page:int=Query(1,ge=1,le=100000), page_size:int=Query(24,ge=1,le=60),
@@ -256,7 +275,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
 
     @app.get(BASE+"/assets/{asset_id}")
     def asset(asset_id:str,identity=Depends(auth.principal)):
-        return present(store.asset(asset_id))
+        return present(store.asset(asset_id, include_sources=True))
 
     def image_response(asset_id,thumbnail):
         item=store.asset(asset_id)
@@ -270,6 +289,13 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     @app.get(BASE+"/assets/{asset_id}/image")
     def image(asset_id:str,identity=Depends(auth.principal)):
         return image_response(asset_id,False)
+
+    @app.get(BASE+"/assets/{asset_id}/sources/{member_id}/image")
+    def source_image(asset_id: str, member_id: str, identity=Depends(auth.principal)):
+        groups = store.asset(asset_id, include_sources=True)["source_groups"]
+        if not any(member["id"] == member_id for group in groups for member in group["images"]):
+            raise HTTPException(404, "同来源图片暂不可用")
+        return image_response(member_id, False)
 
     @app.get(BASE+"/assets/{asset_id}/thumbnail")
     def thumbnail(asset_id:str,identity=Depends(auth.principal)):

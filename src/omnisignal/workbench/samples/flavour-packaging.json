@@ -1,0 +1,52 @@
+{
+  "question": "怎样让不同口味一眼可分，又保留同一品牌的识别？",
+  "works": {
+    "mave": {"title": "Mavé Soda-Pop Water", "author": "YNOT TONY Design Studio", "url": "https://packagingoftheworld.com/2026/11/mave-soda-pop-water.html"},
+    "island": {"title": "Island Sip", "author": "Miracle Branding", "url": "https://packagingoftheworld.com/2026/06/island-sip.html"}
+  },
+  "images": [
+    {
+      "id": "mave-range", "work": "mave", "title": "四色罐并排",
+      "url": "https://i0.wp.com/packagingoftheworld.com/wp-content/uploads/2026/11/08_mave-08-cans-stripes-golden-hour-1.jpg?w=1200&quality=90&ssl=1",
+      "sha256": "e9a70e0e38a90565c217f33d976e5722d0964a53afb78816fe365cbdd70627c8",
+      "observation": "四罐正中都有深蓝色 Mavé 字标。Root Beer、Cola、Citrus Soda 的斜纹分别可见橙、红、绿三种颜色。",
+      "anchor": "central-script",
+      "carriers": {"colour": "stripes"},
+      "variants": [{"name":"Root Beer","colour":"橙"},{"name":"Cola","colour":"红"},{"name":"Citrus Soda","colour":"绿"}]
+    },
+    {
+      "id": "island-range", "work": "island", "title": "三款口味正面",
+      "url": "https://i0.wp.com/packagingoftheworld.com/wp-content/uploads/2026/06/Island-sip-PAGE-1-scaled.jpg?w=1920&quality=90&ssl=1",
+      "sha256": "216b5b1f066c8052f8f2697ab0e9cfb229f4f24fe84d484514c9f2286bf4d477",
+      "observation": "三罐上方都有两行 Island Sip 字标。粉红、黄色、紫色罐面分别配覆盆子、菠萝和葡萄图像，口味名都在水果下方。",
+      "anchor": "stacked-wordmark",
+      "carriers": {"colour":"background","illustration":"ingredient-above-name"},
+      "variants": [{"name":"Raspberry","colour":"粉红","illustration":"覆盆子"},{"name":"Pineapple","colour":"黄","illustration":"菠萝"},{"name":"Grape","colour":"紫","illustration":"葡萄"}]
+    },
+    {
+      "id": "island-grape", "work": "island", "title": "右侧的葡萄罐特写",
+      "url": "https://i0.wp.com/packagingoftheworld.com/wp-content/uploads/2026/06/Island-sip-PAGE-6-scaled.jpg?resize=1024%2C682&quality=90&ssl=1",
+      "sha256": "ae3708d38c1deb15308aea2e9eff6bd874a4300c41c57e865df16d7e53ffc7e9",
+      "observation": "本条只标注右侧特写。紫色罐面上方是两行 Island Sip 字标，中间是葡萄图，下面写着 Grape。",
+      "anchor": "stacked-wordmark",
+      "carriers": {"colour":"background","illustration":"ingredient-above-name"},
+      "variants": [{"name":"Grape","colour":"紫","illustration":"葡萄"}]
+    },
+    {
+      "id": "island-pineapple", "work": "island", "title": "右侧的菠萝罐特写",
+      "url": "https://i0.wp.com/packagingoftheworld.com/wp-content/uploads/2026/06/Island-sip-PAGE-4-scaled.jpg?resize=1024%2C683&quality=90&ssl=1",
+      "sha256": "3b1feeadb555e5af254637db97e801041fc23056cf561f79453843c920fef12e",
+      "observation": "右侧黄色菠萝罐上，Island Sip 字标、水果图和 Pineapple 口味名从上到下排列。",
+      "anchor": "stacked-wordmark",
+      "carriers": {"colour":"background","illustration":"ingredient-above-name"},
+      "variants": [{"name":"Pineapple","colour":"黄","illustration":"菠萝"}]
+    },
+    {
+      "id": "island-wordmark", "work": "island", "title": "品牌字标草图",
+      "url": "https://i0.wp.com/packagingoftheworld.com/wp-content/uploads/2026/06/Island-sip-PAGE-3-scaled.jpg?resize=1024%2C752&quality=90&ssl=1",
+      "sha256": "6ef99da0156f79b9fc538d3980f1d664e909ba0eaa030a63a462e29ab40a3865",
+      "observation": "速写本上有多种 Island 字形试写，本图没有展示任何口味包装。",
+      "anchor": "", "carriers": {}, "variants": []
+    }
+  ]
+}

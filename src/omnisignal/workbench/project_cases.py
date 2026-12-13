@@ -183,6 +183,56 @@ def get_case(db, case_id):
     return result
 
 
+def reader_sources(db, asset):
+    """Source links and displayable siblings for the asset detail view."""
+    if (asset["status"] == "excluded" or asset.get("publication_status") == "withdrawn"
+            or asset.get("storage_consistency") == "revision_mismatch"):
+        return []
+    # Use this image's own source observations, including duplicate imports.
+    rows = db.execute("""
+        SELECT DISTINCT c.id, o.descriptor
+        FROM project_occurrences x
+        JOIN project_observations o ON o.id=x.observation_id
+        JOIN project_cases c ON c.source_project_id=o.source_project_id
+        WHERE x.asset_id=? AND x.image_sha=? ORDER BY c.id, o.id
+    """, (asset["id"], asset["sha256"]))
+    groups = {}
+    for row in rows:
+        source = json.loads(row["descriptor"])
+        group = groups.setdefault(row["id"], {
+            "source_id": source["source_id"], "url": source["source_url"],
+            "is_work": False, "images": [],
+        })
+        if source["item_kind"] == "project" and source["identity_status"] == "verified":
+            group["is_work"] = True
+    for case_id, group in groups.items():
+        # A shared SHA can occur in multiple projects. Display approval belongs
+        # to the retained asset's own source context.
+        members = db.execute("""
+            SELECT a.id, json_extract(a.document, '$.title') AS title
+            FROM project_case_members m JOIN assets a ON a.id=m.asset_id
+            WHERE m.case_id=? AND a.id!=? AND a.status!='excluded'
+              AND json_extract(a.document, '$.id')=a.id
+              AND json_extract(a.document, '$.revision')=a.revision
+              AND json_extract(a.document, '$.status')=a.status
+              AND json_extract(a.document, '$.publication_status') IS NOT 'withdrawn'
+              AND json_extract(a.document, '$.permissions.display')='allowed'
+              AND json_extract(a.document, '$.sha256')=m.image_sha
+              AND json_extract(a.document, '$.source_id')=?
+              AND EXISTS (
+                  SELECT 1 FROM project_occurrences x
+                  JOIN project_observations o ON o.id=x.observation_id
+                  JOIN project_cases c ON c.source_project_id=o.source_project_id
+                  WHERE c.id=m.case_id AND x.asset_id=a.id AND x.image_sha=m.image_sha
+                    AND (json_extract(o.descriptor, '$.source_url')=json_extract(a.document, '$.source_url')
+                         OR json_extract(o.descriptor, '$.legacy_project_id')=json_extract(a.document, '$.project_id'))
+              )
+            ORDER BY m.created_at, a.id
+        """, (case_id, asset["id"], group["source_id"]))
+        group["images"] = [dict(member) for member in members]
+    return list(groups.values())
+
+
 def list_cases(db, *, limit=50, offset=0):
     _require(type(limit) is int and 1 <= limit <= 100, "project_limit_invalid")
     _require(type(offset) is int and offset >= 0, "project_offset_invalid")

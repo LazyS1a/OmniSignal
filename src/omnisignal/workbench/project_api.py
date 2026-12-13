@@ -13,11 +13,11 @@ def install(app, store, policy_loader):
         return value.get('publication_authorized') if value else None
 
     @app.get(BASE+'/projects/summary')
-    def summary(day:str|None=Query(None,max_length=10),identity=Depends(auth.principal)):
+    def summary(day:str|None=Query(None,max_length=10),identity=Depends(auth.operator)):
         return project_monitor.summary(store,day,policy=policy())
 
     @app.get(BASE+'/projects')
-    def projects(page:int=Query(1,ge=1,le=10000),identity=Depends(auth.principal)):
+    def projects(page:int=Query(1,ge=1,le=10000),identity=Depends(auth.operator)):
         current_policy=policy()
         with store.db() as db:
             db.execute('BEGIN')
@@ -26,7 +26,7 @@ def install(app, store, policy_loader):
                     'total':db.execute('SELECT count(*) FROM project_cases').fetchone()[0],'page':page,'page_size':20}
 
     @app.get(BASE+'/projects/{case_id}')
-    def project(case_id:str,identity=Depends(auth.principal)):
+    def project(case_id:str,identity=Depends(auth.operator)):
         with store.db() as db:
             db.execute('BEGIN')
             return project_monitor.public_case(store,db,case_id,policy=policy())

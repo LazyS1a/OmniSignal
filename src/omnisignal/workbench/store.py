@@ -142,6 +142,10 @@ class Store:
             project_cases.initialize_schema(db)
             collection_tasks.initialize_schema(db)
             case_qualification.initialize_schema(db)
+            from . import inspiration_methods
+            inspiration_methods.initialize(db)
+            from .emergence.schema import initialize as initialize_emergence
+            initialize_emergence(db)
         if recover_publications:
             self.recover_withdrawals()
 
@@ -322,12 +326,15 @@ class Store:
             relationships_and_task(asset, True)
         return {**asset, "created": True}
 
-    def asset(self, asset_id):
+    def asset(self, asset_id, *, include_sources=False):
         from .review import describe_review
         with self.db() as db:
             row = db.execute("SELECT * FROM assets WHERE id=?", (asset_id,)).fetchone()
             require(row is not None, "素材不存在")
             result = asset_from_row(row)
+            if include_sources:
+                from .project_cases import reader_sources
+                result["source_groups"] = reader_sources(db, result)
             result["audit"] = [{**dict(r), "details": json.loads(r["details"])} for r in db.execute(
                 "SELECT actor,action,at,details FROM audit WHERE entity=? ORDER BY id DESC LIMIT 100", (asset_id,))]
             return describe_review(result, db)
@@ -436,6 +443,8 @@ class Store:
             if item.get("analysis_suggestion_revision") != item["revision"]:
                 item["analysis_status"] = "not_analyzed"
             db.execute("UPDATE assets SET document=?,status=?,revision=? WHERE id=?", (encode(item),item["status"],item["revision"],asset_id))
+            from .inspiration_methods import index_asset
+            index_asset(db, item)
             self.audit(db, asset_id, actor, "review", {"revision":item["revision"], "status":item["status"], "purposes":item["purposes"], "reason":item["reason"], "permissions":item["permissions"], "permission_note":item["permission_note"], "analysis_reviewed": "reviewed_analysis" in body, "source_job_id": item.get("reviewed_analysis", {}).get("source_job_id") if "reviewed_analysis" in body else None})
             if "reviewed_taxonomy" in body:
                 self.audit(db, asset_id, actor, "taxonomy_review", {"revision": item["revision"],

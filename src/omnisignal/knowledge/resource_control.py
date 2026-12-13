@@ -10,7 +10,10 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 
@@ -84,6 +87,27 @@ class ResourceBlocked(RuntimeError):
         super().__init__('resource_blocked:' + reason)
 
 
+def _darwin_memory():
+    """Estimate host headroom from free and inactive pages, excluding swap."""
+    try:
+        def sample(*args):
+            return subprocess.check_output(
+                args, text=True, stderr=subprocess.DEVNULL, timeout=2, env={"LC_ALL": "C"}
+            )
+
+        total = int(sample("/usr/sbin/sysctl", "-n", "hw.memsize"))
+        stats = sample("/usr/bin/vm_stat")
+        page = re.search(r"page size of (\d+) bytes", stats)
+        counts = dict(re.findall(r"^Pages (free|inactive):\s*(\d+)\.\s*$", stats, re.MULTILINE))
+        if page and int(page[1]) > 0 and total > 0:
+            headroom = (int(counts["free"]) + int(counts["inactive"])) * int(page[1])
+            if 0 <= headroom <= total:
+                return total, total - headroom, headroom, "darwin_vm_stat"
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        pass
+    return None, None, None, "unknown"
+
+
 def _memory():
     """Finite cgroup v2 budget when available; host fallback only outside it."""
     cg = Path('/sys/fs/cgroup')
@@ -95,6 +119,8 @@ def _memory():
                 return maximum, used, max(0, maximum-used), 'cgroup_v2'
         except (OSError, ValueError):
             return None, None, None, 'unknown_cgroup_budget'
+    if sys.platform == "darwin":
+        return _darwin_memory()
     if os.name == 'nt':
         try:
             import ctypes

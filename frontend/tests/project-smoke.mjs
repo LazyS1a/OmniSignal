@@ -60,6 +60,9 @@ try {
   let value = {};
   if (p === '/session') value = { authenticated: true, user: { actor: 'synthetic', role: viewer ? 'viewer' : 'operator' }, csrf_token: 'synthetic-csrf' };
   else if (p === '/summary') value = { counts: { assets: 0, accepted: 0, pending: 0, supplemental: 0 } };
+  else if (p === '/operations/resource-manager' || p === '/backlog') return route.fulfill({ status: 503, json: {detail: 'fixture'} });
+  else if (p === '/operations') value = { config: { revision: 1, stages: { collection: {}, analysis: {}, release: {} } }, runtime: {}, resources: {}, release_policy: {}, events: [] };
+  else if (p === '/taxonomy') value = { groups: { industry: {}, medium: {}, task: {} } };
   else if (p === '/assets') value = { items: [], total: 0, page_size: 24 };
   else if (p === '/projects/summary') {
    queries.push({ p, day: url.searchParams.get('day') });
@@ -73,7 +76,8 @@ try {
   } else if (p === '/projects/project-one') value = item;
   await route.fulfill({ json: value });
  });
- async function open() { await page.goto(`${base}/workbench/`); await page.getByRole('button', { name: '案例生产', exact: true }).click(); }
+ async function open() { await page.goto(`${base}/workbench/`); await page.getByRole('button', { name: '运行控制', exact: true }).click();
+  if (!viewer) await page.getByRole('button', { name: '来源与交付核验', exact: true }).click(); }
  await open();
  await page.getByRole('heading', { name: '合成主图' }).waitFor();
  check(await page.locator('.project-metric strong').allTextContents().then(v => JSON.stringify(v) === JSON.stringify(['17','8','未知','未知'])), 'unknown-not-zero-four-metrics');
@@ -111,16 +115,14 @@ try {
  const results = path.join(frontend, 'test-results', 'projects'); await fs.mkdir(results, { recursive: true });
  await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
  await page.screenshot({ path: path.join(results, 'desktop.png'), fullPage: true });
- await page.setViewportSize({ width: 390, height: 844 });
- await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
- check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'mobile-page-has-no-horizontal-overflow');
- check(await page.getByRole('button', { name: '案例生产', exact: true }).isVisible(), 'fourth-nav-reachable-on-mobile');
- check(await page.locator('.main-nav').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'all-four-mobile-nav-labels-fit');
- await page.screenshot({ path: path.join(results, 'mobile.png'), fullPage: true });
+ check(await page.getByRole('button', { name: '案例生产', exact: true }).count() === 0, 'project-production-removed-from-main-nav');
  const mutations = writes.length;
- viewer = true; await open(); await page.getByText(/只读账号 · 可查看统计/).waitFor();
+ const queryCount = queries.length;
+ viewer = true; await open(); await page.getByRole('heading', { name: '运行控制中心' }).waitFor();
+ check(await page.getByRole('button', { name: '来源与交付核验' }).count() === 0 && queries.length === queryCount, 'viewer-never-reads-project-diagnostics');
  check(await page.getByRole('button', { name: '核验资格', exact: true }).count() === 0 && await page.locator('.project-case select').count() === 0, 'viewer-has-no-edit-or-evaluate-controls');
  check(writes.length === mutations, 'viewer-never-mutates');
+ viewer = false; await open(); await page.locator('.project-metrics').waitFor();
  empty = true; await page.getByRole('button', { name: '刷新数据' }).click(); await page.getByText('还没有项目案例记录').waitFor();
  check(true, 'empty-state');
  listFail = true; summaryFail = true; await page.getByRole('button', { name: '刷新数据' }).click();

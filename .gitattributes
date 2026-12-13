@@ -8,3 +8,4 @@
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 /reverse_lab/samples/fixture_owned_client.txt text eol=lf
+/tests/fixtures/design_evaluation_1k/cases.json text eol=lf

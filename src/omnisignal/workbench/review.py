@@ -298,6 +298,8 @@ def apply_automated_review(store, asset_id, expected_revision, job_id, actor="sy
                      review_method="automated", analysis_status="analyzed")
         require(db.execute("UPDATE assets SET document=?,status='accepted',revision=? WHERE id=? AND revision=?",
                            (encode(asset), new_revision, asset_id, expected_revision)).rowcount == 1, "revision_changed")
+        from .inspiration_methods import index_asset
+        index_asset(db, asset)
         store.audit(db, asset_id, actor, "automated_review", {"revision": new_revision, "source_revision": expected_revision,
                     "source_job_id": job_id, "model_version": job["model_version"], "review_method": "automated",
                     "provenance": "model_automated_review", "tags": taxonomy["tags"]})
