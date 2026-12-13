@@ -60,6 +60,42 @@ def test_real_pipeline_atomic_receipts_relations_and_sha_quota(env, tmp_path):
     assert leases["behance"]["lease_token"].encode() not in raw
 
 
+def test_capacity_rejection_has_no_server_side_effect_and_keeps_legacy_task(env, tmp_path):
+    app, _, _, _, gateway, spool, calls, download = setup(env, tmp_path, max_pending=1)
+    meta = metadata("behance", 1)
+    candidate = {"meta": meta, "image_identity": "module:1", "identity_version": "v1", "content_version": "unversioned",
+                 "image_candidate": {"url": meta["source_image_url"], "basis": "project-detail"}}
+    original = gateway.task("behance", "register", {"project_id": meta["project_id"], "image_identity": "module:1"})["id"]
+    spool.enqueue(original, "behance", candidate)
+    pipeline = CollectorPipeline(spool, gateway, download)
+    assert add(pipeline) == original
+    with pytest.raises(Backpressure, match="pending_limit"):
+        add(pipeline, n=2)
+    with app.state.store.db() as db:
+        assert db.execute("SELECT count(*) FROM collection_tasks").fetchone()[0] == 1
+    assert len(spool.rows()) == 1 and not calls
+
+
+def test_registration_recovery_only_waits_but_reconciles_other_receipts(env, tmp_path, monkeypatch):
+    app, _, _, _, gateway, spool, calls, download = setup(env, tmp_path)
+    pipeline = CollectorPipeline(spool, gateway, download)
+    task_id = add(pipeline)
+    pipeline.run_once()
+    spool.update(task_id, state="unknown")
+    original = gateway.task
+    def disconnected(*args):
+        raise GatewayError("unreachable")
+    monkeypatch.setattr(gateway, "task", disconnected)
+    with pytest.raises(GatewayError):
+        add(pipeline, n=2)
+    monkeypatch.setattr(gateway, "task", original)
+    restarted = CollectorPipeline(Spool(spool.root, min_free=0), gateway, download, allow_registration=False)
+    assert restarted.run_once()["states"] == {"done": 1, "registering": 1}
+    with app.state.store.db() as db:
+        assert db.execute("SELECT count(*) FROM collection_tasks").fetchone()[0] == 1
+    assert len(calls) == 1
+
+
 def test_committed_response_lost_recovered_readonly_even_paused(env, tmp_path, monkeypatch):
     app, client, _, _, gateway, spool, calls, download = setup(env, tmp_path)
     pipeline = CollectorPipeline(spool, gateway, download)
@@ -217,10 +253,10 @@ def test_disk_backpressure_no_claim_download_then_resume(env, tmp_path, monkeypa
     pipeline = CollectorPipeline(spool, gateway, download)
     task_id = add(pipeline)
     spool.min_free = 10**18
-    pipeline.run_once()
+    assert pipeline.run_once()["wait_reason"] == "disk_backpressure"
     assert calls == [] and gateway.outcome("behance", task_id)["status"] == "ready"
     spool.min_free = 0
-    pipeline.run_once()
+    assert pipeline.run_once()["wait_reason"] is None
     assert len(calls) == 1
 
 
@@ -292,7 +328,7 @@ def test_spool_lock_path_and_atomic_reservation(tmp_path):
             with Spool(spool.root, min_free=0).runner():
                 pass
         spool.reserve("../outside")
-        with pytest.raises(Backpressure):
+        with pytest.raises(Backpressure, match="^spool_capacity$"):
             spool.reserve("b")
     with spool.runner():
         spool.reserve("b")

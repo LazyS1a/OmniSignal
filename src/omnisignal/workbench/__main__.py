@@ -101,6 +101,8 @@ def restore(source, destination):
                 raise ValueError("备份内容在恢复过程中发生变化")
         if manifest["schema"] == backup_snapshot.SCHEMA:
             backup_snapshot.verify_references(stage, files)
+        else:
+            backup_snapshot.verify_spool_references(stage, files)
         store=Store(stage,recover_publications=False)
         store.recover_withdrawals(stage/"published")
         with store.db() as db:

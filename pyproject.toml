@@ -1,6 +1,6 @@
 [project]
 name = "omnisignal"
-version = "0.2.0"
+version = "0.3.0"
 description = "Observable multi-source ingestion and normalization platform for public signals"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -24,12 +24,12 @@ api = [
   "dlt==1.30.0",
 ]
 crawl = [
-  "Scrapy==2.18.0",
+  "Scrapy==2.20.0",
   "trafilatura==2.2.0",
 ]
 browser = [
   "playwright==1.62.0",
-  "Scrapy==2.18.0",
+  "Scrapy==2.20.0",
   "scrapy-playwright==0.0.48",
 ]
 signals = [
@@ -45,6 +45,7 @@ ui = [
 
 [dependency-groups]
 dev = [
+  "hypothesis==6.170.35",
   "pytest==9.1.1",
   "respx==0.23.1",
 ]

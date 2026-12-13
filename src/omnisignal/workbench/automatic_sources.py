@@ -18,12 +18,13 @@ import re
 import socket
 import subprocess
 import time
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
 from lxml import etree, html
 from PIL import Image
+from omnisignal.knowledge.design_sources import bound_page_declarations
 
 from .source_adapters import SOURCE_CONFIGS, SourceAdapterError, project_identity, _document
 from .sitemap import sitemap_records
@@ -39,6 +40,24 @@ MAX_PROJECTS_PER_RUN = 4
 
 class SourceFailure(ValueError):
     """Fixed diagnostic codes only; never response bodies or signed URL values."""
+
+
+def image_object_denied(response, url):
+    """Distinguish a denial naming this object from an authentication barrier."""
+    if (response.headers.get('www-authenticate') or response.headers.get('cf-mitigated')
+            or response.headers.get('content-encoding', 'identity').lower() != 'identity'
+            or response.headers.get('content-type', '').partition(';')[0].strip().lower()
+            not in ('application/xml', 'text/xml')):
+        return False
+    try:
+        body = next(response.iter_bytes(chunk_size=4097), b'')
+        if len(body) > 4096:
+            return False
+        error = etree.fromstring(body, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+    except (httpx.HTTPError, etree.XMLSyntaxError):
+        return False
+    return (error.tag == 'Error' and error.findtext('Code') in ('AccessDenied', 'NoSuchKey', 'RequestHasExpired')
+            and error.findtext('Key') == unquote(urlsplit(url).path).lstrip('/'))
 
 
 def source_proxy(source):
@@ -143,11 +162,12 @@ def _meta(doc, name):
 
 def _bound_page(doc, source, url):
     identity = project_identity(source, url)
-    canonicals = _meta(doc, 'og:url') + doc.xpath('//link[@rel="canonical"]/@href')
-    for actual in canonicals:
-        if project_identity(source, urljoin(url, actual))['project_id'] != identity['project_id']:
-            raise SourceFailure('identity_conflict')
-    return identity, bool(canonicals)
+    try:
+        declarations = bound_page_declarations(doc, url, identity['project_id'],
+                                               lambda value: project_identity(source, value)['project_id'])
+    except ValueError:
+        raise SourceFailure('identity_conflict') from None
+    return identity, declarations
 
 
 def _candidate(url, source, basis):
@@ -309,10 +329,10 @@ def parse_huaban_detail(document, url, status=200):
     """Use only the requested Pin's declared original, never feed/recommendation images."""
     doc = page_document(document, url, 'huaban', status)
     try:
-        identity, _ = _bound_page(doc, 'huaban', url)
+        identity, declarations = _bound_page(doc, 'huaban', url)
     except SourceAdapterError:
         raise SourceFailure('identity_conflict') from None
-    if not doc.xpath('//link[@rel="canonical"]/@href'):
+    if 'canonical' not in declarations:
         raise SourceFailure('identity_unverified')
     raw = doc.xpath('//script[@id="__NEXT_DATA__"]/text()')
     try:
@@ -367,12 +387,18 @@ def evidence(project, candidate, data):
 
 
 class PublicReader:
+    capture_project_snapshot = False
+
     def __init__(self, source, before_request=lambda: None, *, client=None, render=None):
         if source not in SOURCES:
             raise SourceFailure('unsupported_source')
         self.source, self.before_request = source, before_request
-        self.proxy = source_proxy(source)
-        options = {'proxy': self.proxy, 'trust_env': False} if self.proxy else {}
+        transport = os.getenv('OMNISIGNAL_SOURCE_TRANSPORT', 'moli')
+        if transport not in ('moli', 'public-http'):
+            raise SourceFailure('source_transport_invalid')
+        self.direct = transport == 'public-http'
+        self.proxy = None if self.direct else source_proxy(source)
+        options = {'trust_env': False} if self.direct else ({'proxy': self.proxy, 'trust_env': False} if self.proxy else {})
         self.client = client or httpx.Client(timeout=25, follow_redirects=False, headers={'User-Agent': USER_AGENT}, **options)
         self._owns_client = client is None
         self.render = render or self._moli
@@ -477,7 +503,15 @@ class PublicReader:
                         url = public_url(urljoin(url, location), redirect_hosts)
                         continue
                     if status != 200:
-                        raise SourceFailure('access_denied' if status in (401, 403, 429) else 'source_http_error')
+                        if redirect_hosts and status in (404, 410):
+                            raise SourceFailure(f'image_http_{status}')
+                        if redirect_hosts and status == 403 and image_object_denied(response, url):
+                            raise SourceFailure('image_http_403')
+                        if status == 429:
+                            raise SourceFailure('source_rate_limited')
+                        if redirect_hosts and status in (500, 502, 503, 504):
+                            raise SourceFailure('source_network_error')
+                        raise SourceFailure('access_denied' if status in (401, 403) else 'source_http_error')
                     content = bytearray()
                     heartbeat_at = time.monotonic()
                     for chunk in response.iter_bytes():
@@ -497,7 +531,12 @@ class PublicReader:
         if origin not in self.rules:
             try:
                 raw = robots_text(self._get(origin+'/robots.txt', 512*1024).decode('utf-8-sig'))
-            except (SourceFailure, UnicodeError, ValueError):
+            except (SourceFailure, UnicodeError, ValueError) as error:
+                if self.direct:
+                    # A refused/unavailable policy ends the attempt on this route.
+                    if isinstance(error, SourceFailure) and str(error).startswith('robots_'):
+                        raise
+                    raise SourceFailure('robots_unavailable') from None
                 # Same normal browser and declared collector identity as page
                 # requests. No rule bypass, cookie extraction or challenge solving.
                 self._before(origin+'/robots.txt')
@@ -613,9 +652,18 @@ class PublicReader:
 
     def page(self, url):
         public_url(url, SOURCE_CONFIGS[self.source]['page_hosts'])
-        self.check(url); self._before(url)
+        self.check(url)
         with self.timed('render'):
-            document, status = self.render(url)
+            if self.direct:
+                # These three parsers consume declared HTML/embedded project data.
+                # _get applies the lease, DNS, size and redirect policy exactly once.
+                try:
+                    document, status = self._get(url, MAX_HTML).decode('utf-8-sig'), 200
+                except UnicodeError:
+                    raise SourceFailure('invalid_document') from None
+            else:
+                self._before(url)
+                document, status = self.render(url)
         page_document(document, url, self.source, status)
         return document, status
 
@@ -646,6 +694,10 @@ class PublicReader:
                 raise SourceFailure('sitemap_structure_changed')
             shard = cursor.get('shard') if cursor.get('shard') in shards else shards[0]
             cursor['shard'] = shard
+            # Independent of the active archive position. Old v1 cursors
+            # have no watermark: only the current shard is known to them.
+            if not cursor.get('discovery_page'):
+                cursor['discovery_page'] = shard
         urls=[]; seen_urls=set()
         for url in self.xml(shard):
             try:
@@ -665,9 +717,28 @@ class PublicReader:
         if pending and pending in urls and pending not in selected:
             selected.insert(0,pending)
         if not selected and self.source == 'zcool':
-            index=shards.index(shard)
-            if index+1<len(shards):
-                cursor.update(shard=shards[index+1],anchor=None)
+            # Move only at a completed shard boundary. Visit newly listed
+            # months oldest-first so several months arriving together survive
+            # a restart. The one-item queue bookmarks unfinished backfill.
+            watermark = cursor['discovery_page']
+            newer = next((item for item in reversed(shards) if item > watermark), None)
+            older = shards[shards.index(shard) + 1:]
+            if newer:
+                cursor.setdefault('discovery_pages', older[:1])
+                cursor.update(shard=newer, discovery_page=newer, anchor=None)
+            elif 'discovery_pages' in cursor:
+                remaining = cursor['discovery_pages']
+                if remaining:
+                    # Index entries can disappear. Resume with the closest
+                    # remaining older shard, using only this fetched index.
+                    resume = next((item for item in shards if item <= remaining[0]), None)
+                    if resume:
+                        cursor.update(shard=resume, anchor=None)
+                        del cursor['discovery_pages']
+                    else:
+                        cursor['discovery_pages'] = []
+            elif older:
+                cursor.update(shard=older[0], anchor=None)
         return [{'source_url':url} for url in selected[:MAX_PROJECTS_PER_RUN]]
 
     def project(self, entry):
@@ -679,9 +750,14 @@ class PublicReader:
             document, status = self.page(entry['source_url'])
             project = parse_huaban_detail(document, entry['source_url'], status)
             self._remember_discovery(document, entry['source_url'])
+            if self.capture_project_snapshot:
+                project['source_capture'] = {'html': document, 'http_status': status}
             return project
         document,status=self.page(entry['source_url'])
-        return (parse_zcool if self.source=='zcool' else parse_behance)(document,entry['source_url'],status)
+        project = (parse_zcool if self.source=='zcool' else parse_behance)(document,entry['source_url'],status)
+        if self.capture_project_snapshot:
+            project['source_capture'] = {'html': document, 'http_status': status}
+        return project
 
     def image(self, candidate):
         public_url(candidate['url'], HUABAN_HOSTS if self.source=='huaban' else SOURCE_CONFIGS[self.source]['image_hosts'])

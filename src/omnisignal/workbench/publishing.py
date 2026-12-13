@@ -24,6 +24,7 @@ from omnisignal.knowledge.release import (
     _require, _resolved, _text, canonical, digest, load_private_key, make_record, publish_release,
     read_latest, _history, publish_withdrawals, verify_release, materialize_release, _withdrawn, release_capacity,
 )
+from .image_storage import image_path as stored_image_path
 from .review import DESIGN_FIELDS, fresh_review
 from .taxonomy import fresh_taxonomy
 from .store import Conflict, asset_from_row, encode, require, stamp
@@ -150,7 +151,7 @@ def select_capacity_batch(store, batch):
         asset = store.asset(item["id"])
         _require(asset["revision"] == item["revision"] and asset["sha256"] == item["sha256"],
                  "publication capacity snapshot changed")
-        source = _file(store.images, asset["image_file"])
+        source = stored_image_path(store.images, asset["image_file"])
         _require(source.is_file() and 0 < source.stat().st_size <= MAX_IMAGE_BYTES, "missing/oversized image")
         size = source.stat().st_size
         previous_size = images.get(item["sha256"])
@@ -651,7 +652,7 @@ def _publish_store_assets(store, asset_ids, actor, *, expected_revisions=None,
             originals[asset_id] = asset
             asset = delivery_projection(store, db, asset, policy=publication_policy,
                                         create=automated_only and publication_policy is not None)
-            asset["image_path"] = str(store.images / asset["image_file"])
+            asset["image_path"] = str(stored_image_path(store.images, asset["image_file"]))
             selected.append(asset)
         publication_id, legacy_id = publication_snapshot_ids(selected, recipient)
         # Short names fit ordinary Windows checkout/test roots. A saved old

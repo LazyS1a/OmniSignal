@@ -34,8 +34,9 @@ SYSTEM_NORMALIZATIONS = {"envelope_nested_details", "envelope_flat_details", "ta
 
 PROMPT = """
 本任务启用专项设计分析。整个响应只能有result和details两个字段，形如
-{"result":{"purposes":[],"kind":"uncertain","reason":"填写观察和不确定项","description":"填写图片描述","ocr_text":"","brand":"","design":{"palette":"图中未体现","typography":"图中未体现","composition":"图中未体现","hierarchy":"图中未体现","imagery":"图中未体现","reusable_ideas":"图中未体现","applicability":"图中未体现","limitations":"图中未体现"},"taxonomy":{"tags":{"industry":[],"medium":[],"task":[]},"note":"填写本图分类依据或未知原因"}},"details":{"profile":"general-analysis","route_reason":"填写本图路由依据","observations":[],"source_statements":[],"inferences":[],"unknowns":[],"inspiration_card":{"task":"填写具体任务","evidence_ids":[]},"self_check":[]}}。
+{"result":{"purposes":[],"kind":"按图选择类型","reason":"填写观察与推断","description":"图片描述","ocr_text":"","brand":"","design":{"palette":"主色与对比","typography":"字形与位置","composition":"主体和背景关系","hierarchy":"信息顺序","imagery":"图形之间的关系","reusable_ideas":"具体操作","applicability":"适用任务","limitations":"哪些条件未知"},"taxonomy":{"tags":{"industry":[],"medium":[],"task":[]},"note":"本图分类依据"}},"details":{"profile":"按图选择分析规则","route_reason":"路由依据","observations":[],"source_statements":[],"inferences":[],"unknowns":[],"inspiration_card":{"task":"具体任务","evidence_ids":[]},"self_check":[]}}。
 以上仅演示字段和类型；必须用本图实际依据填充，并按下述规则补齐观察、推断及引用，不能照抄空列表作为完整分析。
+分开判断作品类型与广告目的。能看清产品包装、标志或版式，画面仅展示作品，没有广告主张时，属于设计参考，kind=reference、purposes=[]。缺少促销或投放证据本身不构成分类矛盾。若行业、媒介或主体本身不能确定，仍用 uncertain。
 result.taxonomy.tags.industry、result.taxonomy.tags.medium、result.taxonomy.tags.task 必须是字符串数组，单标签也用数组。
 具体设计文字只在result.design写一次。不要返回权限或人工审核结论。
 details 字段必须完整且仅包含：
@@ -47,15 +48,17 @@ route_reason：依据本张图说明所选主媒介。主要是包装则优先�
 专项规则：
 """ + "\n".join(f"{key}: {rule}" for key, rule in PROFILES.items()) + """
 observations：恰好五项，固定为[{"id":"o1","field":"palette"},{"id":"o2","field":"typography"},{"id":"o3","field":"composition"},{"id":"o4","field":"hierarchy"},{"id":"o5","field":"imagery"}]。不要加text；服务端会从result.design对应字段取得文字。该文字只描述本图可见内容。
-source_statements：0至8项{text,source_quote}；source_quote必须逐字来自本次title/description中的连续片段，text仅概括该片段，不升级为已证实事实。
-inferences：恰好三项{field,evidence_ids}，field分别为reusable_ideas、applicability、limitations；不要加text。evidence_ids引用支持该推断的observations.id，至少一项。不用来源陈述当图像证据。
+source_statements：默认填[]。输入description为空、只有作品名或没有必要引用时必须填[]。图片文字、OCR、你生成的描述都不是来源引文。确有补充资料时最多8项{text,source_quote}，source_quote必须逐字来自输入title/description中的连续片段，text仅概括该片段。
+inferences：恰好三项{field,evidence_ids}，field分别为reusable_ideas、applicability、limitations；不要加text。每个evidence_ids都是非空数组，只从["o1","o2","o3","o4","o5"]中选择实际支持该项的编号，不重复。不要填维度名、推断或来源编号。卡片引用同样遵守此规则。
 unknowns：0至10条明确的未知项。缺失工艺或效果等局部信息放这里，不影响可见部分的分析。
-inspiration_card：只含{task,evidence_ids}。task一句具体设计任务；evidence_ids列出支撑设计方法的观察id。不要重复method/applicability/limitations，服务端从result.design派生。
+inspiration_card：只含{task,evidence_ids}。task一句具体设计任务；evidence_ids列出支撑设计方法的观察id。先看形状、位置、大小、明暗或留白之间的关系。reusable_ideas用一句话写下设计师可据此重做的具体安排。缺少广告目的、工艺或效果数据不妨碍提炼可见的形式关系。只有画面依据不足时才说明没有可复用的做法，并引用据以判断的观察。不要重复method/applicability/limitations，服务端从result.design派生。
 self_check：0至8项{field,evidence,action}，仅列尚未解决的具体矛盾或无依据主张；没有问题用[]。
 已经把brand留空或把局部缺失信息写入unknowns，就已经处理完，不重复列为self_check未解决问题。
 提交前对照图片检查：结果引用的是当前图吗？观察和推断对应吗？是否把材质、品牌、效果当事实？
 品牌无法从图中文字辨认则result.brand为空；实际销量、点击率、印刷工艺等没有证据则保留未知。
-每项精炼，不复制全部来源，不编置信分数。系统会检查跨字段一致、引用与来源引文。
+观察只写能在画面指出的位置、颜色、外观或图文关系。不要从外观断言金属、玻璃、雕刻等材质或工艺，也不要写主观效果。每项精炼，不复制全部来源，不编置信分数。
+最后检查：每条观察只写一处可指认的视觉关系，优先描述轮廓、色块和相对位置。来源描述里的材质和加工方式也不能当作图像观察。
+自检先修正再输出。若最终字段已符合你的建议，删除这条自检。类型、用途、分类已按建议填写时，直接返回 "self_check":[]。仅在仍有未解决的问题时列出它。
 """
 
 

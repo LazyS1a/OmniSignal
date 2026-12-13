@@ -10,7 +10,10 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 
@@ -84,6 +87,27 @@ class ResourceBlocked(RuntimeError):
         super().__init__('resource_blocked:' + reason)
 
 
+def _darwin_memory():
+    """Estimate host headroom from free and inactive pages, excluding swap."""
+    try:
+        def sample(*args):
+            return subprocess.check_output(
+                args, text=True, stderr=subprocess.DEVNULL, timeout=2, env={"LC_ALL": "C"}
+            )
+
+        total = int(sample("/usr/sbin/sysctl", "-n", "hw.memsize"))
+        stats = sample("/usr/bin/vm_stat")
+        page = re.search(r"page size of (\d+) bytes", stats)
+        counts = dict(re.findall(r"^Pages (free|inactive):\s*(\d+)\.\s*$", stats, re.MULTILINE))
+        if page and int(page[1]) > 0 and total > 0:
+            headroom = (int(counts["free"]) + int(counts["inactive"])) * int(page[1])
+            if 0 <= headroom <= total:
+                return total, total - headroom, headroom, "darwin_vm_stat"
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        pass
+    return None, None, None, "unknown"
+
+
 def _memory():
     """Finite cgroup v2 budget when available; host fallback only outside it."""
     cg = Path('/sys/fs/cgroup')
@@ -95,6 +119,8 @@ def _memory():
                 return maximum, used, max(0, maximum-used), 'cgroup_v2'
         except (OSError, ValueError):
             return None, None, None, 'unknown_cgroup_budget'
+    if sys.platform == "darwin":
+        return _darwin_memory()
     if os.name == 'nt':
         try:
             import ctypes
@@ -182,6 +208,26 @@ def snapshot(root, *, required_bytes=RESERVATION_BYTES):
             'pressure_reason': reason, 'protection_reason': state_error or state.get('reason'),
             'task_budget_reason': ('task_memory_budget' if available is not None and available < required_bytes+RECOVERY_HEADROOM_BYTES else None),
             'healthy_since': state.get('healthy_since'), 'observed_at': time.time()}
+
+
+def image_work_memory_block(root):
+    """Use the same cgroup headroom floor as the decode slot before claiming work."""
+    _, _, available, basis = _memory()
+    if basis != 'cgroup_v2':
+        return None
+    if available < MIN_DECODE_BYTES + RECOVERY_HEADROOM_BYTES:
+        return 'memory_headroom'
+    try:
+        state = _read_state(root)
+    except ResourceBlocked:
+        return None  # the decode slot still enforces its own persisted state
+    since = state.get('healthy_since')
+    # The first healthy decode-slot check starts the cooldown. The gate cannot
+    # block that check when no healthy sample has been recorded yet.
+    if state.get('reason') == 'memory_headroom_low' and since is not None:
+        if 0 <= time.time() - since < RECOVERY_SECONDS:
+            return 'resource_recovery_cooldown'
+    return None
 
 
 @contextmanager

@@ -90,21 +90,21 @@ def _local_operations(store, source_id, operations):
     connected = state.get("executor_connected") is True
     reason = state.get("waiting_reason")
     if not state.get("enabled"):
-        status, label = "paused", "本机自动任务已暂停"
+        status, label = "paused", "自动采集已暂停"
     elif not connected:
-        status, label = "worker_unavailable", "本机执行器未连接，请保持采集电脑运行"
+        status, label = "worker_unavailable", "来源执行器未连接，请检查执行器服务"
     elif reason == "quota_exhausted":
         status, label = "quota_exhausted", "今日统一采集额度已用完"
     elif reason == "lease_expired":
         status, label = "interrupted", "上次执行超时，等待执行器恢复"
     elif active:
-        status, label = "running", "本机执行器正在采集"
+        status, label = "running", "来源执行器正在采集"
     elif last.get("status") in {"failed", "partial", "interrupted", "blocked"} or last.get("ingest_failed", 0) or last.get("failed", 0):
-        status, label = "last_run_issue", "最近采集未完整完成，请查看本机任务状态"
+        status, label = "last_run_issue", "最近一轮采集未完成，请查看任务记录"
     elif last.get("ingested", 0) > 0:
-        status, label = "has_collection_history", "已有本机自动采集入池记录"
+        status, label = "has_collection_history", "已有自动采集入池记录"
     else:
-        status, label = "waiting", "本机自动任务等待下一次检查"
+        status, label = "waiting", "等待执行器下次检查"
     return {**operations, "execution_kind": "local_agent", "local_agent_enabled": bool(state.get("enabled")),
             "executor_connected": connected, "state": status, "label": label,
             "last_collection_at": last.get("finished_at"),
@@ -113,7 +113,7 @@ def _local_operations(store, source_id, operations):
                             if status in {"last_run_issue", "interrupted"} else None,
             "session": {"kind": "local_executor", "state": "connected" if connected else "unknown",
                         "checked_at": state.get("last_seen_at"), "expires_at": None,
-                        "reason_code": None, "label": "执行器连通；网站可用性以本次结果为准" if connected else "本机执行器尚未连接"},
+                        "reason_code": None, "label": "执行器连通；网站可用性以本次结果为准" if connected else "来源执行器尚未连接"},
             "collection_evidence": {"successful_runs": None, "successful_days": None,
                                     "level": "limited_runs" if last.get("ingested", 0) > 0 else "none"}}
 

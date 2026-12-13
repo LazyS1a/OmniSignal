@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import yaml
 
+from .image_storage import image_path as stored_image_path
 from . import auth
 from .filesystem_paths import sha256_file
 from .store import Conflict, Store, encode, sources, stamp
@@ -87,6 +88,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     pilot=DailyPilot(store,analysis,policy_path=os.getenv("OMNISIGNAL_WORKBENCH_DAILY_PILOT_CONFIG"))
     from .auto_editorial import AutoEditorial
     editorial=AutoEditorial(store,analysis,policy_path=os.getenv("OMNISIGNAL_WORKBENCH_AUTO_EDITORIAL_CONFIG"))
+    from .emergence.worker import Worker as EmergenceWorker
+    emergence = EmergenceWorker(store)
     enabled=start_worker if start_worker is not None else os.getenv("OMNISIGNAL_WORKBENCH_WORKER","false")=="true"
 
     @asynccontextmanager
@@ -109,11 +112,13 @@ def create_app(root=None, *, start_worker=None, frontend=None):
             analysis.start()
             editorial.start()
             pilot.start()
+            emergence.start()
             app.state.collector=worker
         try:
             yield
         finally:
             if enabled:
+                emergence.stop()
                 pilot.stop()
                 editorial.stop()
                 analysis.stop()
@@ -132,6 +137,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     install_operations_api(app,store,editorial,body)
     from .project_api import install as install_project_api
     install_project_api(app,store,editorial.configuration)
+    from .emergence.api import install as install_emergence_api
+    install_emergence_api(app, store, editorial.configuration, body, analysis)
     from .feed import router as feed_router
     app.include_router(feed_router(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published")))))
     app.include_router(feed_router(Path(os.getenv("OMNISIGNAL_KNOWLEDGE_DIR",str(store.root/"published"))),
@@ -152,7 +159,8 @@ def create_app(root=None, *, start_worker=None, frontend=None):
 
     @app.exception_handler(ResourceBlocked)
     async def resource_blocked(request, error):
-        return JSONResponse(status_code=503, content={'detail': '图片处理资源暂不可用，已保留任务，请稍后继续', 'reason': error.reason}, headers={'Retry-After': '30'})
+        detail = '图片数据盘未挂载或不可用，已暂停新图写入' if error.reason == 'image_data_volume_unavailable' else '图片处理资源暂不可用，已保留任务，请稍后继续'
+        return JSONResponse(status_code=503, content={'detail': detail, 'reason': error.reason}, headers={'Retry-After': '30'})
 
     @app.exception_handler(Conflict)
     async def conflict(request, error):
@@ -222,9 +230,25 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         from omnisignal.knowledge.taxonomy import TAXONOMY, TAXONOMY_VERSION
         return {"version": TAXONOMY_VERSION, "groups": TAXONOMY}
 
+    @app.get(BASE+"/inspiration-methods")
+    def inspiration_methods(q: str = Query("", max_length=200), identity=Depends(auth.principal)):
+        from .inspiration_methods import search
+        return search(store, q.strip())
+
+    @app.get(BASE+"/inspiration-sample")
+    def inspiration_sample(images: str | None = Query(None, max_length=256), identity=Depends(auth.principal)):
+        from .inspiration_sample import UnknownSampleImage, preview
+        try:
+            return preview(images)
+        except UnknownSampleImage as error:
+            raise HTTPException(422, str(error)) from error
+
     @app.get(BASE+"/assets")
-    def assets(status:str="accepted",q:str=Query("",max_length=200),purpose:str="",page:int=Query(1,ge=1,le=100000),page_size:int=Query(24,ge=1,le=60),processing_group:str=Query("",max_length=40),identity=Depends(auth.principal)):
-        result=store.list_assets(status,q,purpose,page,page_size,processing_group)
+    def assets(status:str="accepted", q:str=Query("",max_length=200), purpose:str="",
+               page:int=Query(1,ge=1,le=100000), page_size:int=Query(24,ge=1,le=60),
+               processing_group:str=Query("",max_length=40), medium:str=Query("",max_length=40),
+               industry:str=Query("",max_length=40), task:str=Query("",max_length=40), identity=Depends(auth.principal)):
+        result=store.list_assets(status,q,purpose,page,page_size,processing_group,medium=medium,industry=industry,task=task)
         result["items"]=[present(item) for item in result["items"]]
         return result
 
@@ -251,11 +275,11 @@ def create_app(root=None, *, start_worker=None, frontend=None):
 
     @app.get(BASE+"/assets/{asset_id}")
     def asset(asset_id:str,identity=Depends(auth.principal)):
-        return present(store.asset(asset_id))
+        return present(store.asset(asset_id, include_sources=True))
 
     def image_response(asset_id,thumbnail):
         item=store.asset(asset_id)
-        path=store.images/item["thumbnail_file" if thumbnail else "image_file"]
+        path=stored_image_path(store.images, item["thumbnail_file" if thumbnail else "image_file"])
         if not path.is_file():
             raise HTTPException(404,"图片暂不可用")
         if not thumbnail and sha256_file(path)!=item["sha256"]:
@@ -265,6 +289,13 @@ def create_app(root=None, *, start_worker=None, frontend=None):
     @app.get(BASE+"/assets/{asset_id}/image")
     def image(asset_id:str,identity=Depends(auth.principal)):
         return image_response(asset_id,False)
+
+    @app.get(BASE+"/assets/{asset_id}/sources/{member_id}/image")
+    def source_image(asset_id: str, member_id: str, identity=Depends(auth.principal)):
+        groups = store.asset(asset_id, include_sources=True)["source_groups"]
+        if not any(member["id"] == member_id for group in groups for member in group["images"]):
+            raise HTTPException(404, "同来源图片暂不可用")
+        return image_response(member_id, False)
 
     @app.get(BASE+"/assets/{asset_id}/thumbnail")
     def thumbnail(asset_id:str,identity=Depends(auth.principal)):
@@ -360,8 +391,7 @@ def create_app(root=None, *, start_worker=None, frontend=None):
         return {"items":operational_sources(store,worker_enabled=bool(app.state.collector))+(legacy_sources() if include_internal else [])}
 
     # --- Local collector control plane -------------------------------------
-    # The site rejects the datacenter IP, so an operator machine is the dumb
-    # executor. All switches, cadence and state live here, not on that machine.
+    # Source workers acquire the same leases whether deployed locally or on a server.
     @app.get(BASE+"/local-agent/{source}")
     def local_agent_state(source:str,identity=Depends(auth.principal)):
         from . import local_agent

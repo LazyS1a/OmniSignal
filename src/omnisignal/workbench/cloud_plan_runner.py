@@ -116,6 +116,10 @@ def run_cloud_plan(store, plan, run_id, fetcher, stopping, *, config=None, max_i
             status, reason = 'stopped', '采集已停止，已有任务与回执保留。'
             return result()
         if recovered['drain']['remaining']:
+            if recovered['drain'].get('wait_reason'):
+                stop_reason = recovered['drain']['wait_reason']
+                status, reason = 'partial', explain(stop_reason)
+                return result()
             status, reason, stop_reason = 'partial', '优先恢复的图片任务尚未完成，暂不发现新项目。', 'recovery_pending'
             return result()
         if not remaining():
@@ -169,6 +173,10 @@ def run_cloud_plan(store, plan, run_id, fetcher, stopping, *, config=None, max_i
                     status, reason, stop_reason = 'stopped', '来源访问或计划状态已停止，未完成任务保留。', acquired['stop_reason']
                     return result()
                 if not acquired['selected_candidates_acquired']:
+                    if acquired['drain'].get('wait_reason'):
+                        stop_reason = acquired['drain']['wait_reason']
+                        status, reason = 'partial', explain(stop_reason)
+                        return result()
                     unresolved = True
                     skipped += 1
                     if acquired.get('selected_candidates_resolved') and acquired.get('quality_rejected_count', 0):

@@ -73,6 +73,11 @@ def test_four_cloud_sources_use_real_plan_owner_and_receipts(env, source):
     assert result['selected_candidates_acquired']
     assert result['coverage']['verified_count'] == 5
     assert result['project_complete'] is False
+    assert result['source_snapshot'] == 'recorded'
+    with store.db() as db:
+        proof = json.loads(db.execute('SELECT document FROM project_source_snapshots').fetchone()[0])
+    assert proof['manifest']['coverage_state'] != 'snapshot_complete'
+    assert proof['proof']['source_id'] == source
     assert result['imported'] == 1  # same SHA, five task receipts
     with store.db() as db:
         assert db.execute('SELECT count(*) FROM collection_task_receipts').fetchone()[0] == 5
@@ -203,6 +208,43 @@ def test_original_fetcher_errors_stop_without_cursor_success(env):
     assert result['coverage']['coverage_state'] == 'blocked'
     assert result['stop_reason'] == 'robots_denied'
     assert result['imported'] == 0
+
+
+@pytest.mark.parametrize("stage,kind,prefix,expected", [
+    ("image","image/png",b"\x89PNG\r\n\x1a\n","image_response_too_large"),
+    ("image","image/jpeg",b"<html>","response_too_large"),
+    ("robots","image/png",b"\x89PNG\r\n\x1a\n","response_too_large"),
+    ("image","text/html",b"<html>","response_too_large"),
+])
+def test_oversized_response_scope(monkeypatch,stage,kind,prefix,expected):
+    from omnisignal.knowledge.design_collection import PublicFetcher, OversizedResponse
+    fetcher=PublicFetcher([])
+    def fail(*args):
+        raise OversizedResponse(kind,prefix)
+    monkeypatch.setattr(fetcher,'check_access',fail if stage=='robots' else lambda url: True)
+    monkeypatch.setattr(fetcher,'_request',fail)
+    with pytest.raises(FetchError) as exc:
+        fetcher.get('https://example.test/asset',image=True)
+    assert exc.value.code==expected
+
+
+def test_oversized_cloud_image_allows_next_image_once(env):
+    store,_=env
+    plan,run=start(store)
+    class Mixed(Fetcher):
+        def get(self,url,*,image=False):
+            if url.endswith('/0.png'):
+                self.calls.append(url)
+                raise FetchError('image_response_too_large')
+            return super().get(url,image=image)
+    fetcher=Mixed()
+    worker=executor(store,plan,run,fetcher)
+    result=process(worker,2)
+    assert result['quality_rejected_count']==1 and result['imported']==1
+    assert result['coverage']['coverage_state']=='partial'
+    assert not result['stop_reason']
+    assert process(executor(store,plan,run,fetcher),2)['imported']==0
+    assert len(fetcher.calls)==2
 
 
 def test_cloud_image_quality_not_relaxed_to_pipeline_32_pixels(env):

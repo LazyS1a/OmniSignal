@@ -83,7 +83,8 @@ class WorkbenchClient:
             raise AgentFailure('login_protocol_error') from None
 
     def post(self, source, action, body):
-        if source not in SOURCES or action not in ('claim','heartbeat','assets','report'):
+        if source not in SOURCES or (action not in ('claim','heartbeat','assets','report')
+                                     and action != 'source-snapshot'):
             raise AgentFailure('invalid_agent_endpoint')
         # Only explicit transient server rejection of lease maintenance is
         # retried. Claims/imports and transport-uncertain responses are not
@@ -187,17 +188,18 @@ def compact_cursor(cursor):
     # pages/history before sacrificing the current page or confirmed receipts.
     while len(json.dumps(cursor).encode())>14500 and cursor.get('discovery_seen'):
         cursor['discovery_seen'].pop(0)
-    while len(json.dumps(cursor).encode())>14500 and cursor.get('discovery_pages'):
+    while len(json.dumps(cursor).encode())>14500 and cursor.get('discovery_pages') and not cursor.get('shard'):
         cursor['discovery_pages'].pop()
     while len(json.dumps(cursor).encode())>14500 and cursor.get('failures'):
         cursor['failures'].pop(next(iter(cursor['failures'])))
     return cursor_state(cursor)
 
 
-def run_source(client, source, *, reader_factory=PublicReader, mode='legacy', spool_path=None, max_images=20, retry_preupload=None):
+def run_source(client, source, *, reader_factory=PublicReader, mode='legacy', spool_path=None, max_images=20, retry_preupload=None, skip_image_denial=None, skip_denied_project=None):
     if mode == 'v22':
         return run_source_v22(client, source, reader_factory=reader_factory,
-                              spool_path=spool_path, max_images=max_images, retry_preupload=retry_preupload)
+                              spool_path=spool_path, max_images=max_images, retry_preupload=retry_preupload,
+                              skip_image_denial=skip_image_denial, skip_denied_project=skip_denied_project)
     if mode != 'legacy':
         raise AgentFailure('invalid_executor_mode')
     claim=client.post(source,'claim',{})
@@ -363,7 +365,23 @@ def run_source(client, source, *, reader_factory=PublicReader, mode='legacy', sp
             'report_confirmed':True,'server_run':{k:(outcome.get('last_run') or {}).get(k) for k in ('status','ingested','duplicates')}}
 
 
-def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=None, max_images=5, retry_preupload=None):
+def record_source_snapshot(client, source, project, lease, capture):
+    """Record the observed page once receipts exist; only safe summaries enter runner logs."""
+    from omnisignal.workbench.project_snapshots import MAX_CAPTURE_BYTES, MAX_CAPTURE_REQUEST_BYTES
+    payload = {**lease, 'source_url': project['source_url'], **capture}
+    if (len(capture['html'].encode()) > MAX_CAPTURE_BYTES or
+            len(json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()) > MAX_CAPTURE_REQUEST_BYTES):
+        return {'project_id': project['project_id'], 'reason': 'capture_size_limit'}
+    ack = client.post(source, 'source-snapshot', payload)
+    if (not isinstance(ack.get('id'), str) or not re.fullmatch(r'ps_[0-9a-f]{64}', ack['id']) or
+            ack.get('coverage_state') not in ('partial', 'snapshot_complete', 'truncated') or
+            type(ack.get('acquired_count')) is not int or ack['acquired_count'] < 0):
+        raise AgentFailure('snapshot_receipt_invalid')
+    return {'project_id': project['project_id'], 'id': ack['id'],
+            'coverage_state': ack['coverage_state'], 'acquired_count': ack['acquired_count']}
+
+
+def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=None, max_images=5, retry_preupload=None, skip_image_denial=None, skip_denied_project=None):
     """One explicitly bounded source lease; persistent tasks own image progress.
 
     One reader owns discovery, robots, throttling and request accounting. It is
@@ -379,7 +397,25 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
         raise AgentFailure('explicit_canary_spool_and_limit_required')
     if retry_preupload is not None and (not isinstance(retry_preupload,str) or not re.fullmatch('[a-f0-9]{32}',retry_preupload)):
         raise AgentFailure('invalid_preupload_retry_task')
+    skip_task=skip_denied_project if skip_denied_project is not None else skip_image_denial
+    skip_scope='project' if skip_denied_project is not None else 'image'
+    if skip_task is not None and (source!='zcool' or retry_preupload is not None
+            or skip_image_denial is not None and skip_denied_project is not None
+            or not isinstance(skip_task,str) or not re.fullmatch('[a-f0-9]{32}',skip_task)):
+        raise AgentFailure('invalid_preupload_skip_task')
     spool=Spool(spool_path)
+    if skip_task is not None:
+        with spool.db() as db:
+            row=db.execute("SELECT candidate FROM jobs WHERE task_id=? AND source=? AND state='blocked' AND error='access_denied'",
+                           (skip_task,source)).fetchone()
+        if row is None:
+            raise AgentFailure('skip_image_denial_not_found')
+        candidate=json.loads(row['candidate'])
+        image_url=candidate['image_candidate']['url']
+        parsed=urlsplit(image_url)
+        if (candidate['meta']['source_image_url'] != image_url or parsed.netloc != 'img.zcool.cn'
+                or parsed.scheme != 'https' or not parsed.path.startswith('/community/')):
+            raise AgentFailure('skip_image_denial_not_scoped')
     quarantine=ProjectQuarantine(spool) if source=='zcool' else None
     revisions=getattr(client,'control_revisions',None)
     if not isinstance(revisions,dict):
@@ -401,6 +437,9 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
     metrics={k:0.0 for k in ('discovery_seconds','detail_seconds','download_validation_seconds','upload_seconds')}
     started=time.monotonic();windows={'download':[],'upload':[]};receipts={};reader=None
     admitted=0;backlog=False;diagnostic=None;browser_waiting=None;rejected={}
+    holds={}
+    snapshots=[]
+    deferred=set()
     control_revision=claim.get('control_revision')
     def heartbeat():
         nonlocal control_revision
@@ -443,17 +482,42 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
             raise GatewayError('browser_waiting') from None
         except SourceFailure as exc:
             diagnostic=browser_diagnostic(exc) or diagnostic
+            if str(exc) in ('access_denied','source_rate_limited','challenge','robots_denied'):
+                pipeline.pause()
             raise
         finally:windows['download'].append([begin-started,time.monotonic()-started])
-    pipeline=CollectorPipeline(spool,gateway,chunks,downloads=1,uploads=1,per_source=1)
+    pipeline=CollectorPipeline(spool,gateway,chunks,downloads=1,uploads=1,per_source=1,
+                               allow_registration=not claim.get('recovery_only'))
     def rows():
         with spool.db() as db:
             return [dict(r) for r in db.execute('SELECT * FROM jobs WHERE source=? ORDER BY created',(source,))]
     def unresolved():
-        return [row for row in rows() if row['state']!='done' and not confirmed_rejection(row)]
+        return [row for row in rows() if row['task_id'] not in holds and row['task_id'] not in deferred
+                and row['state']!='done' and not confirmed_rejection(row)]
+    def defer_untouched_project_tasks():
+        projects={h['project'] for h in holds.values() if h.get('disposition')=='operator_skip_project'}
+        for row in rows():
+            if row['state']!='pending' or row['sha'] is not None:
+                continue
+            project=json.loads(row['candidate'])['meta']['source_url']
+            if project not in projects:
+                continue
+            task_id=row['task_id']
+            outcome=gateway.outcome(source,task_id)
+            if (outcome.get('task_id')==task_id and outcome.get('status')=='ready'
+                    and type(outcome.get('generation')) is int and outcome['generation']==0
+                    and outcome.get('ever_upload_started') is False and 'receipt' in outcome
+                    and outcome['receipt'] is None):
+                deferred.add(task_id)
+            else:
+                # A possibly started task keeps intake paused for reconciliation.
+                raise AgentFailure('pipeline_recovery_pending')
     def rejected_identities(project_url):
         identities=set()
         for row in rows():
+            held=holds.get(row['task_id'])
+            if held and held['scope']=='image' and held['project']==project_url:
+                identities.add(held['identity'])
             if not confirmed_rejection(row):continue
             candidate=json.loads(row['candidate'])
             if candidate['meta']['source_url']==project_url:
@@ -461,12 +525,22 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
         return identities
     def confirm(records):
         for row in records:
+            if row['state']=='registering':
+                continue  # No server task ID until the durable registration intent is bound.
+            holds.pop(row['task_id'],None)
             outcome=gateway.outcome(source,row['task_id'])
             try:
                 receipt=spool.confirm_import(row,outcome)
             except ReceiptMismatch as exc:
                 raise AgentFailure(str(exc)) from exc
             if receipt is None:
+                scope=skip_scope if row['task_id']==skip_task else None
+                hold=spool.preupload_hold(source,row,outcome,skip_denial_scope=scope)
+                if hold:
+                    candidate=json.loads(row['candidate'])
+                    holds[row['task_id']]={**hold,'project':candidate['meta']['source_url'],
+                                           'identity':candidate['image_identity']}
+                    continue
                 if spool.reject(row['task_id'],outcome) and row['state']!='rejected':
                     rejected[row['task_id']]=row['error']
                 continue
@@ -479,6 +553,9 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 cursor['pending_confirmed']=sorted(confirmed)
     try:
         reader=reader_factory(source,before_request=heartbeat)
+        capture_enabled = claim.get('supports_project_snapshot') is True
+        if capture_enabled and isinstance(reader, PublicReader):
+            reader.capture_project_snapshot = True
         if retry_preupload is not None:
             selected=next((r for r in rows() if r['task_id']==retry_preupload and r['state'] in ('blocked','pending','rejected')),None)
             if selected is None:raise AgentFailure('retry_spool_task_not_found')
@@ -489,20 +566,29 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
             # revokes the local isolation proof. Ordinary runs never reopen it.
             with spool.db() as db:
                 db.execute('BEGIN IMMEDIATE')
-                db.execute("UPDATE jobs SET state='pending',error=NULL,rejection=NULL WHERE task_id=?",
+                db.execute("UPDATE jobs SET state='pending',error=NULL,rejection=NULL,preupload_hold=NULL WHERE task_id=?",
                            (retry_preupload,))
-        # Isolate only server-proven pre-upload quality refusals. Old servers
+        # Isolate only server-proven pre-upload refusals. Old servers
         # lacking upload-history evidence remain blocked; no task is retried.
         confirm([row for row in rows() if row['state']=='blocked'])
+        if skip_task is not None and holds.get(skip_task,{}).get('disposition')!='operator_skip_'+skip_scope:
+            raise AgentFailure('skip_image_denial_not_verified')
+        defer_untouched_project_tasks()
+        source_hold=next((h for h in holds.values() if h['scope']=='source'),None)
+        if source_hold:
+            # Reconcile receipts while source access is on hold, without new site requests.
+            pipeline.pause()
         prior=unresolved()
         # Reconcile before any new page discovery; never hide an unresolved
         # upload behind a later failing website request.
         if prior:
             if not cursor.get('pending_url'):
                 cursor.update(pending_url=json.loads(prior[0]['candidate'])['meta']['source_url'],pending_index=0,pending_confirmed=[])
-            pipeline.run_once(sources={source},max_tasks=maximum)
+            pipeline.run_once(sources={source},max_tasks=maximum,deferred_tasks=deferred)
             admitted+=min(len(prior),maximum)
         confirm([r for r in rows() if (r['state']!='done' and not confirmed_rejection(r)) or json.loads(r['candidate'])['meta']['source_url']==cursor.get('pending_url')])
+        source_hold=next((h for h in holds.values() if h['scope']=='source'),None)
+        if source_hold:raise AgentFailure('preupload_hold_'+source_hold['reason'])
         if unresolved():raise AgentFailure('pipeline_recovery_pending')
         if admitted<maximum and not claim.get('recovery_only'):
             if quarantine is not None:
@@ -518,8 +604,16 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
             known=set(cursor['seen'])
             conflicts=[];control_url=None
             for number,entry in enumerate(entries):
+                if any(h['scope']=='project' and h['project']==entry['source_url'] for h in holds.values()):
+                    cursor['anchor']=entry['source_url']
+                    if cursor.get('pending_url')==entry['source_url']:
+                        for k in ('pending_url','pending_index','pending_images_hash','pending_confirmed'):cursor.pop(k,None)
+                    continue
                 key=hashlib.sha256((('huaban-detail-v1:' if source=='huaban' else '')+entry['source_url']).encode()).hexdigest()[:24]
-                if key in known and entry['source_url']!=cursor.get('pending_url'):continue
+                if key in known and entry['source_url']!=cursor.get('pending_url'):
+                    if source=='zcool' and entry['source_url'] not in rechecks:
+                        cursor['anchor']=entry['source_url']
+                    continue
                 if quarantine is not None and entry['source_url'] not in rechecks and quarantine.blocked(entry['source_url']):
                     # Discovery position may pass a persistently blocked item;
                     # successful seen/receipts never include that item.
@@ -570,8 +664,13 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                     task_id=pipeline.enqueue(source,meta=meta,image_identity=ids[i],image_candidate=candidate)
                     registered.append(task_id);admitted+=1
                 if registered:
-                    pipeline.run_once(sources={source},max_tasks=len(registered))
+                    pipeline.run_once(sources={source},max_tasks=len(registered),deferred_tasks=deferred)
                     confirm([r for r in rows() if r['task_id'] in registered])
+                    source_hold=next((h for h in holds.values() if h['scope']=='source'),None)
+                    if source_hold:raise AgentFailure('preupload_hold_'+source_hold['reason'])
+                    if any(h['scope']=='project' and h['project']==project['source_url'] for h in holds.values()):
+                        backlog=True
+                        break
                 confirmed=set(cursor['pending_confirmed'])
                 terminal=rejected_identities(project['source_url'])
                 # Processed prefix includes proven refusal, but pending_confirmed
@@ -579,11 +678,15 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                 index=0
                 while index<len(ids) and ids[index] in confirmed|terminal:index+=1
                 cursor['pending_index']=index
+                capture = project.pop('source_capture', None)
+                if capture_enabled and capture and confirmed.intersection(ids):
+                    snapshots.append(record_source_snapshot(client, source, project, lease, capture))
                 if index<len(ids):
                     backlog=True
                     if unresolved():raise AgentFailure('pipeline_recovery_pending')
                     break
-                known.add(key);cursor['seen']=(cursor['seen']+[key])[-512:]
+                if not any(h['project']==project['source_url'] for h in holds.values()):
+                    known.add(key);cursor['seen']=(cursor['seen']+[key])[-512:]
                 if project['source_url'] not in rechecks:cursor['anchor']=project['source_url']
                 for k in ('pending_url','pending_index','pending_images_hash','pending_confirmed'):cursor.pop(k,None)
                 if admitted>=maximum:backlog=number+1<len(entries);break
@@ -593,7 +696,7 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
     except (SourceFailure,AgentFailure) as exc:
         diagnostic=browser_diagnostic(exc) or diagnostic
         code=browser_waiting or str(exc)
-        report.update(status='skipped' if browser_waiting else ('blocked' if code.startswith('robots_') or code in ('access_denied','challenge','identity_conflict','pipeline_recovery_pending','receipt_mismatch') else 'failed'),error=code)
+        report.update(status='skipped' if browser_waiting else ('blocked' if code.startswith(('robots_','preupload_hold_')) or code in ('access_denied','source_rate_limited','challenge','identity_conflict','pipeline_recovery_pending','receipt_mismatch') else 'failed'),error=code)
     except Exception as exc:
         diagnostic={'type':type(exc).__name__,'frames':[
             {'file':Path(frame.filename).name,'line':frame.lineno,'function':frame.name}
@@ -608,6 +711,7 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
     for key,value in getattr(reader,'timings',{}).items():
         if key in ('render_seconds','download_seconds','validation_seconds'):metrics[key]=value
     if type(getattr(reader,'request_count',None)) is int:metrics['request_count']=reader.request_count
+    if claim.get('supports_preupload_holds') is True:metrics['preupload_holds']=len(holds)
     report.update(metrics={k:round(v,6) if type(v) is float else v for k,v in metrics.items()},
                   duration_seconds=round(time.monotonic()-started,3),cursor=compact_cursor(cursor))
     try:
@@ -621,9 +725,9 @@ def run_source_v22(client, source, *, reader_factory=PublicReader, spool_path=No
                     'stage_windows':windows,'report_confirmed':False,'report_error':str(exc)}
         raise
     return {'source':source,'mode':'v22','run_id':lease['run_id'],'status':report['status'],'error':report.get('error'),
-            'diagnostic':diagnostic,
+            'diagnostic':diagnostic, 'source_snapshots':snapshots,
             'registered_or_recovered':admitted,'receipts':receipts,'spool_states':spool.counts(),
-            'terminal_rejected':rejected,
+            'terminal_rejected':rejected, 'preupload_holds':{k:v['reason'] for k,v in holds.items()},
             'project_blocks':quarantine.records() if quarantine is not None else [],
             'metrics':report['metrics'],'stage_windows':windows,'report_confirmed':True,
             'server_run':{k:(outcome.get('last_run') or {}).get(k) for k in ('status','ingested','duplicates')}}
@@ -641,12 +745,17 @@ def main(argv=None):
     p.add_argument('--spool',type=Path)
     p.add_argument('--max-images',type=int,choices=(5,20),default=5)
     p.add_argument('--retry-preupload',help='Explicit task ID; only a server-proven pre-upload failure is eligible')
+    p.add_argument('--skip-image-denial',help='Isolate one server-proven historical Zcool CDN image refusal')
+    p.add_argument('--skip-denied-project',help='Isolate one operator-verified Zcool project with CDN refusals')
     args=p.parse_args(argv)
     if args.continuous_v22 and (args.mode!='v22' or args.once or args.retry_preupload):
         p.error('continuous-v22 requires v22 without once or explicit retry')
     if args.mode=='v22' and (not (args.once or args.continuous_v22) or len(args.sources)!=1 or args.spool is None or not args.spool.is_absolute()):
         p.error('v22 requires explicit once/continuous-v22, exactly one source, and absolute --spool')
     if args.retry_preupload and args.mode!='v22':p.error('retry-preupload requires v22')
+    if (args.skip_image_denial is not None or args.skip_denied_project is not None) and (
+            args.mode!='v22' or not args.once or args.retry_preupload):
+        p.error('skipping a denial requires one V2.2 run without explicit retry')
     if not 15<=args.poll_seconds<=3600:
         p.error('poll-seconds must be 15..3600')
     control_revisions={}
@@ -658,7 +767,9 @@ def main(argv=None):
             client.login()
             for source in args.sources:
                 try:
-                    result=run_source(client,source,mode=args.mode,spool_path=args.spool,max_images=args.max_images,retry_preupload=args.retry_preupload)
+                    result=run_source(client,source,mode=args.mode,spool_path=args.spool,max_images=args.max_images,
+                                      retry_preupload=args.retry_preupload,skip_image_denial=args.skip_image_denial,
+                                      skip_denied_project=args.skip_denied_project)
                     failed=failed or result.get('status') in ('failed','blocked','partial')
                 except AgentFailure as exc:
                     failed=True;result=getattr(exc,'result',{'source':source,'status':'failed','error':str(exc),'report_confirmed':False})

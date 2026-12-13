@@ -64,7 +64,9 @@ class PlanGateway:
                 if action == 'checkpoint':
                     return tasks.checkpoint(db, owner=self.owner, at=at, **args)
                 if action == 'reconcile':
-                    return tasks.reconcile(db, owner=self.owner, at=at, **args)
+                    from omnisignal.knowledge.resource_control import image_work_memory_block
+                    return tasks.reconcile(db, owner=self.owner, at=at,
+                                           reopen=image_work_memory_block(self.store.root) is None, **args)
                 raise GatewayError('unsupported_plan_task_action')
         except (Conflict, sqlite3.Error):
             raise GatewayError('plan_task_rejected') from None
@@ -120,11 +122,14 @@ class PlanExecutor:
             data = self.fetcher.get(candidate['meta']['source_image_url'], image=True)
         except FetchError as error:
             # Original fetcher enforces robots, pause, rate and request budgets.
+            from .collection import public_fetch_reason
+            if error.code == 'image_response_too_large':
+                raise SourceFailure('response_too_large') from None
             self.pipeline.pause()
             self.stop_reason = {'robots_denied': 'robots_denied', 'http_401': 'access_denied',
                 'http_403': 'access_denied', 'http_429': 'rate_limited',
                 'budget_exhausted': 'request_budget', 'paused': 'paused',
-                'worker_stopped': 'paused', 'plan_paused': 'paused'}.get(error.code, 'source_fetch_stopped')
+                'worker_stopped': 'paused', 'plan_paused': 'paused'}.get(error.code, public_fetch_reason(error.code,'source_fetch_stopped'))
             raise GatewayError('plan_fetch_stopped') from None
         yield data
 
@@ -326,9 +331,33 @@ class PlanExecutor:
         # this work cursor. Project completeness remains a separate state.
         selected = {c['key'] for c in manifest['candidates']}
         verified = {r['candidate_key'] for r in result['records'].get(project_id, []) if r['state'] == 'verified'}
+        snapshot_status = None
+        if verified & selected and isinstance(self.gateway, PlanGateway) and self.gateway.active(self.source):
+            from .project_snapshots import MAX_CAPTURE_BYTES, register
+            from .store import Conflict
+            try:
+                page = document.decode('utf-8') if isinstance(document, bytes) else document
+                if len(page.encode()) > MAX_CAPTURE_BYTES:
+                    snapshot_status = 'capture_size_limit'
+                else:
+                    with self.store.db() as db:
+                        case = db.execute('''SELECT c.id,c.revision FROM project_cases c JOIN
+                            project_source_projects p ON c.source_project_id=p.id
+                            WHERE p.source_id=? AND p.native_project_id=?''', (self.source,identity[1])).fetchone()
+                    if case is not None:
+                        register(self.store,case['id'],case['revision'],source_url,page,200,'collector',
+                                 plan_owner=self.gateway.owner,observation=manifest)
+                        snapshot_status = 'recorded'
+            except UnicodeError:
+                snapshot_status = 'capture_encoding_unsupported'
+            except Conflict as error:
+                if str(error) != 'project_revision_conflict':
+                    raise
+                # Keep the project cursor until this capture is recorded against its latest revision.
+                raise GatewayError('project_revision_conflict') from error
         quality_rejected = {r['candidate_key'] for r in result['records'].get(project_id, [])
                             if r['state'] == 'rejected' and r.get('reason') == 'confirmed_preupload_image_quality'}
-        return {**result, 'manifest': manifest, 'coverage': coverage,
+        return {**result, 'manifest': manifest, 'coverage': coverage, 'source_snapshot': snapshot_status,
                 'selected_candidates_acquired': bool(selected) and selected <= verified,
                 'selected_candidates_resolved': bool(selected) and selected <= verified | quality_rejected,
                 'quality_rejected_count': len(selected & quality_rejected),

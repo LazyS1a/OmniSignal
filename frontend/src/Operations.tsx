@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { statusKey, useStatusQuery } from './statusQueries';
 import { request, dateLabel } from './api';
+import Projects from './Projects';
+import EmergenceRuns from './EmergenceRuns';
 import Backlog from './Backlog';
 import ResourceDecisions from './ResourceDecisions';
 import './Operations.css';
@@ -29,7 +31,18 @@ const stages: Array<{ id: string; title: string; gate?: Stage; note: string }> =
 ];
 const reasons: Record<string, string> = { memory_headroom_low: '内存恢复余量不足', disk_headroom_low: '磁盘余量不足', resource_recovery_cooldown: '资源恢复观察中', memory_observation_unknown: '内存预算待核验', protection_state_unwritable: '资源保护记录暂不可写', memory_pressure: '内存余量不足', disk_pressure: '磁盘余量不足', recovery_cooldown: '资源恢复观察中', resource_unknown: '资源信息待核验', decode_busy: '图片处理名额正在使用', memory_unavailable: '内存信息待核验' };
 function bytes(v?: number | null) { return v == null ? '待核验' : v >= 1024 ** 3 ? `${(v / 1024 ** 3).toFixed(2)} GiB` : `${Math.round(v / 1024 ** 2)} MiB`; }
-export default function Operations({ isAdmin }: { isAdmin: boolean }) {
+export default function Operations({ isAdmin, canVerify }: { isAdmin: boolean; canVerify: boolean }) {
+ const [section, setSection] = useState<'runtime' | 'verification' | 'emergence'>('runtime');
+ return <>
+  {canVerify && <nav className="filter-tabs ops-nav" aria-label="运行控制栏目">
+   {([['runtime', '运行状态'], ['verification', '来源与交付核验'], ['emergence', '涌现任务']] as const).map(([id, name]) =>
+    <button key={id} className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} onClick={() => setSection(id)}>{name}</button>)}
+  </nav>}
+  {canVerify && section === 'verification' ? <Projects /> : canVerify && section === 'emergence' ? <EmergenceRuns /> : <RuntimeControls isAdmin={isAdmin} />}
+ </>;
+}
+
+function RuntimeControls({ isAdmin }: { isAdmin: boolean }) {
  const [actionError, setError] = useState(''), [busy, setBusy] = useState(false), [reason, setReason] = useState(''), [notice, setNotice] = useState('');
  const client = useQueryClient(), saving = useRef(false);
  const { data, error: readError, refetch: load } = useStatusQuery<Snapshot>('/operations', { interval: 10000, enabled: !busy });

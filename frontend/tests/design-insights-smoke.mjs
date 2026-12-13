@@ -24,6 +24,11 @@ const baseAsset = { title: '合成包装案例', status: 'pending', kind: 'refer
 const fixtures = Object.fromEntries(groups.map(group => [group, { ...structuredClone(baseAsset), id: `${group}-one`, title: `合成 ${group}`, processing_group: group, analysis_quality: { status: group === 'ready' ? 'passed' : group === 'stale' ? 'stale' : group === 'quality_issue' ? 'needs_attention' : 'legacy', issues: [], ...(group === 'ready' || group === 'stale' || group === 'quality_issue' ? { profile: details.profile, inspiration_card: details.inspiration_card, source_job_id: details.job_id } : {}) }, ...(group === 'ready' || group === 'stale' || group === 'quality_issue' ? { analysis_details: details } : {}) }]));
 fixtures.quality_issue.analysis_quality.issues = [{ code: 'missing_evidence', field: 'brand', severity: 'block', evidence: '图上没有可辨认品牌', action: '删除无法确认的品牌事实', message: '品牌缺少图像依据' }];
 fixtures.stale.revision = 4;
+Object.assign(fixtures.ready, {
+ analysis_suggestion_job_id: details.job_id, analysis_suggestion_revision: 1, analysis_details_status: 'current',
+ analysis_suggestion: { kind: 'reference', purposes: [], brand: '', reason: '测试', description: '合成包装', ocr_text: '',
+  design: { palette: details.observations[0].text, reusable_ideas: details.inferences[0].text } },
+});
 const accepted = { ...fixtures.ready, id: 'accepted-one', title: '已收录合成案例', status: 'accepted', revision: 2, processing_group: 'published', publication_status: 'published', permissions: { analysis: 'allowed', display: 'allowed', export: 'allowed' }, reviewed_analysis_status: 'current', reviewed_analysis: { schema_version: 2, asset_id: 'ready-one', revision: 2, sha256: 'a'.repeat(64), reviewed_by: 'system:auto-editorial', reviewed_at: '2026-11-02T00:00:00Z', summary_zh: '合成案例，用于检验 AI 初审状态。', design, provenance: 'model_automated_review', model_version: 'synthetic-ui-model' } };
 function check(condition, code) { if (!condition) throw new Error(code); checks.push(code); }
 const server = http.createServer(async (req, res) => {
@@ -46,6 +51,8 @@ try {
   if (req.method() !== 'GET') { forbidden.push(p); return route.fulfill({ status: 403, json: { detail: 'UI contract test is read only' } }); }
   let value;
   if (p === '/session') value = { authenticated: true, user: { actor: 'ui-fixture', role: 'admin' }, csrf_token: 'synthetic' };
+  else if (p === '/operations/resource-manager' || p === '/backlog') return route.fulfill({ status: 503, json: { detail: 'fixture' } });
+  else if (p === '/operations') value = { config: { revision: 1, stages: { collection: {}, analysis: {}, release: {} } }, runtime: {}, resources: {}, release_policy: {}, events: [] };
   else if (p === '/summary') value = { counts: { assets: 8, accepted: 1, pending: 7, supplemental: 0 }, model: { configured: true } };
   else if (p === '/assets') {
    queries.push(Object.fromEntries(url.searchParams));
@@ -83,7 +90,13 @@ try {
  await page.waitForFunction(() => document.querySelector('.pagination')?.textContent.includes('2 / 2'));
  await page.getByRole('checkbox', { name: '选择素材 合成 waiting_analysis', exact: true }).check();
  for (const group of groups) {
+  const filtered = page.waitForResponse(r => {
+   const u = new URL(r.url());
+   return u.pathname === '/workbench/api/assets' && u.searchParams.get('processing_group') === group && u.searchParams.get('page') === '1';
+  });
   await page.getByRole('combobox', { name: '待处理原因', exact: true }).selectOption(group);
+  await filtered;
+  await page.waitForFunction(() => document.querySelectorAll('.asset-card').length === 1);
   await page.getByRole('heading', { name: `合成 ${group}`, exact: true }).waitFor();
   check(queries.at(-1).processing_group === group && queries.at(-1).page === '1', `server-group-filter-${group}-resets-pagination`);
   check(await page.locator('.asset-card').count() === 1, `group-${group}-shows-only-server-results`);
@@ -92,6 +105,12 @@ try {
  await page.getByRole('heading', { name: '合成 ready', exact: true }).click(); modal = page.getByRole('dialog'); await modal.getByRole('heading', { name: '设计分析与灵感卡' }).waitFor();
  await modal.getByRole('heading', { name: '设计分析与灵感卡' }).waitFor();
  check(await modal.getByText('待补用途依据', { exact: true }).isVisible(), 'passed-QA-does-not-grant-display-export-permission');
+ await modal.locator('summary').filter({ hasText: '原始分析建议' }).click();
+ await modal.getByRole('button', { name: '采用建议填写' }).click();
+ await modal.locator('summary').filter({ hasText: '人工审阅的设计分析' }).click();
+ check(await modal.getByLabel('配色依据类型', { exact:true }).inputValue() === 'visual_observation', 'matched-specialist-observation');
+ check(await modal.getByLabel('可借鉴的方法依据类型', { exact:true }).inputValue() === 'analysis_inference', 'method-remains-inference');
+ check(!await modal.getByRole('checkbox', { name: /我已逐项核对摘要/ }).isChecked(), 'draft-does-not-confirm-review');
  await modal.getByRole('button', { name: '关闭', exact: true }).click();
  await page.getByRole('combobox', { name: '待处理原因' }).selectOption('quality_issue');
  await page.getByRole('heading', { name: '合成 quality_issue', exact: true }).click(); modal = page.getByRole('dialog'); await modal.getByRole('heading', { name: '设计分析与灵感卡' }).waitFor();

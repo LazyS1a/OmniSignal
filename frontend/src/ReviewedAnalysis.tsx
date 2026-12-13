@@ -14,10 +14,14 @@ export function savedDraft(asset: Asset): ReviewDraft {
  // is never silently reused as fresh evidence for a newer asset revision.
  return saved ? { source_job_id: null, summary_zh: saved.summary_zh, design: saved.design } : emptyDraft();
 }
-export function suggestionDraft(suggestion: Suggestion, jobId: string): ReviewDraft {
+export function suggestionDraft(suggestion: Suggestion, jobId: string, asset: Asset): ReviewDraft {
+ const details = asset.analysis_details;
+ const observations = details?.job_id === jobId && asset.analysis_details_status === 'current'
+  && details.quality.status === 'passed' ? details.observations : [];
  return { source_job_id: jobId, summary_zh: (suggestion.summary_zh || suggestion.description || '').slice(0, 6000), design: Object.fromEntries(designKeys.map(key => {
   const value = suggestion.design?.[key];
-  return [key, typeof value === 'object' && value ? { text: value.text.slice(0, 1500), kind: value.kind === 'visual_observation' ? 'visual_observation' : 'analysis_inference' } : { text: (value || '').slice(0, 1500), kind: 'analysis_inference' }];
+  const observed = observations.some(o => o.field === key && o.text === value);
+  return [key, typeof value === 'object' && value ? { text: value.text.slice(0, 1500), kind: value.kind === 'visual_observation' ? 'visual_observation' : 'analysis_inference' } : { text: (value || '').slice(0, 1500), kind: observed ? 'visual_observation' : 'analysis_inference' }];
  })) as ReviewedDesign };
 }
 

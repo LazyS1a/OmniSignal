@@ -63,6 +63,12 @@ class Spool:
                 reserved INTEGER NOT NULL DEFAULT 0,error TEXT,created INTEGER NOT NULL)""")
             if "rejection" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
                 db.execute("ALTER TABLE jobs ADD COLUMN rejection TEXT")
+            if "preupload_hold" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN preupload_hold TEXT")
+            # Includes jobs created before local registration intents existed.
+            db.execute("""CREATE INDEX IF NOT EXISTS jobs_image_identity ON jobs(
+                source,json_extract(candidate,'$.meta.project_id'),json_extract(candidate,'$.image_identity'),
+                json_extract(candidate,'$.identity_version'),json_extract(candidate,'$.content_version'))""")
 
     @contextmanager
     def db(self):
@@ -129,10 +135,16 @@ class Spool:
             raise Backpressure("unsafe_spool_file")
         return path
 
-    def enqueue(self, task_id, source, candidate):
+    def _insert_candidate(self, db, task_id, source, candidate, state):
         encoded = json.dumps(candidate, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if len(encoded.encode()) > 16000:
             raise ValueError("candidate_too_large")
+        if db.execute("SELECT count(*) FROM jobs WHERE state NOT IN ('done','rejected')").fetchone()[0] >= self.max_pending:
+            raise Backpressure("pending_limit")
+        db.execute("""INSERT INTO jobs(task_id,source,candidate,state,created)
+            VALUES(?,?,?,?,coalesce((SELECT max(created)+1 FROM jobs),1))""", (task_id, source, encoded, state))
+
+    def enqueue(self, task_id, source, candidate):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM jobs WHERE task_id=?", (task_id,)).fetchone()
@@ -141,11 +153,34 @@ class Spool:
                     raise ValueError("candidate_source_conflict")
                 # Keep the original attempt metadata; do not swap signed URLs mid-flight.
                 return False
-            if db.execute("SELECT count(*) FROM jobs WHERE state NOT IN ('done','rejected')").fetchone()[0] >= self.max_pending:
-                raise Backpressure("pending_limit")
-            db.execute("INSERT INTO jobs(task_id,source,candidate,created) VALUES(?,?,?,coalesce((SELECT max(created)+1 FROM jobs),1))",
-                       (task_id, source, encoded))
+            self._insert_candidate(db, task_id, source, candidate, "pending")
             return True
+
+    def stage_registration(self, key, source, candidate):
+        """Reserve a slot and commit all restart inputs before any remote mutation."""
+        local_id = "register:" + key
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            found = db.execute("""SELECT * FROM jobs WHERE source=? AND json_extract(candidate,'$.meta.project_id')=?
+                    AND json_extract(candidate,'$.image_identity')=? AND json_extract(candidate,'$.identity_version')=?
+                    AND json_extract(candidate,'$.content_version')=?""", (
+                source, candidate["meta"]["project_id"], candidate["image_identity"],
+                candidate["identity_version"], candidate["content_version"])).fetchone()
+            if found:
+                return dict(found)
+            self._insert_candidate(db, local_id, source, candidate, "registering")
+            return dict(db.execute("SELECT * FROM jobs WHERE task_id=?", (local_id,)).fetchone())
+
+    def bind_registration(self, local_id, task_id):
+        """Atomically replace the intent key only after a matching server response."""
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""UPDATE jobs SET task_id=?,state='pending',error=NULL
+                WHERE task_id=? AND state='registering'""", (task_id, local_id))
+            row = db.execute("SELECT * FROM jobs WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise ValueError("missing_registration_intent")
+            return dict(row)
 
     def rows(self):
         with self.db() as db:
@@ -170,6 +205,46 @@ class Spool:
                        (json.dumps(proof, sort_keys=True, separators=(",", ":")), task_id))
             return True
 
+    def preupload_hold(self, source, row, outcome, *, skip_denial_scope=None):
+        """Persist a disposition only after a fresh, authenticated outcome check.
+
+        Keep the blocked spool row intact. Older runners fail closed on rollback.
+        Never infer site health or image quality from a failed task.
+        """
+        scopes = {"image_http_403": "image", "image_http_404": "image", "image_http_410": "image",
+                  "source_http_error": "project", "access_denied": "source",
+                  "source_access_or_validation_failure": "source",
+                  "source_rate_limited": "source"}
+        reason = row["error"]
+        if (row["state"] != "blocked" or row["source"] != source or reason not in scopes
+                or outcome.get("task_id") != row["task_id"] or outcome.get("status") != "failed"
+                or "receipt" not in outcome or outcome["receipt"] is not None
+                or outcome.get("ever_upload_started") is not False
+                or type(outcome.get("generation")) is not int or outcome["generation"] < 1):
+            return None
+        proof = {key: outcome[key] for key in ("task_id", "status", "generation", "receipt", "ever_upload_started")}
+        proof.update(source=source, scope=scopes[reason], reason=reason)
+        if reason == "access_denied" and source == "zcool":
+            # A historic denial used the same code for HTTP 401 and 403.
+            # Only the specifically authorized task can acquire this decision.
+            # It stays bound to the same server generation on future runs.
+            for scope in ("image", "project"):
+                operator_proof = {**proof, "scope": scope, "disposition": "operator_skip_" + scope}
+                if skip_denial_scope == scope or (skip_denial_scope is None and
+                        row["preupload_hold"] == json.dumps(operator_proof, sort_keys=True)):
+                    proof = operator_proof
+                    break
+        encoded = json.dumps(proof, sort_keys=True)
+        with self.db() as db:
+            changed = db.execute("UPDATE jobs SET preupload_hold=? WHERE task_id=? AND source=? "
+                                 "AND state='blocked' AND error=? AND preupload_hold IS NOT ?",
+                                 (encoded, row["task_id"], source, reason, encoded)).rowcount
+            if not changed and not db.execute("SELECT 1 FROM jobs WHERE task_id=? AND source=? "
+                    "AND state='blocked' AND error=? AND preupload_hold=?",
+                    (row["task_id"], source, reason, encoded)).fetchone():
+                return None
+        return proof
+
     def counts(self):
         with self.db() as db:
             return {row["state"]: row["n"] for row in db.execute("SELECT state,count(*) n FROM jobs GROUP BY state")}
@@ -185,8 +260,10 @@ class Spool:
             used = sum(p.stat().st_size for p in self.root.glob("*.blob"))
             reserved = db.execute("SELECT coalesce(sum(reserved),0) FROM jobs").fetchone()[0]
             free = shutil.disk_usage(self.root).free
-            if used + reserved + MAX_IMAGE > self.max_bytes or free - reserved - MAX_IMAGE < self.min_free:
+            if free - reserved - MAX_IMAGE < self.min_free:
                 raise Backpressure("disk_backpressure")
+            if used + reserved + MAX_IMAGE > self.max_bytes:
+                raise Backpressure("spool_capacity")
             db.execute("UPDATE jobs SET reserved=? WHERE task_id=?", (MAX_IMAGE, task_id))
 
     def release(self, task_id):

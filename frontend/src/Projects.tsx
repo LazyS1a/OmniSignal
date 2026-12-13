@@ -63,7 +63,7 @@ function Thumbnail({ member }: { member: Member }) {
  useEffect(() => setFailed(false), [url]);
  return <div className="project-thumb">{url && !failed ? <img src={url} alt={member.title || '项目图片'} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : <span role="img" aria-label="图片暂不可用">图片暂不可用</span>}</div>;
 }
-function CaseCard({ item, canEdit, onSaved }: { item: Project; canEdit: boolean; onSaved: (item: Project) => void }) {
+function CaseCard({ item, onSaved }: { item: Project; onSaved: (item: Project) => void }) {
  const [draft, setDraft] = useState<Record<string, Role>>({}), [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState(''), [expanded, setExpanded] = useState(false);
  useEffect(() => { setDraft(Object.fromEntries(item.members.map(m => [m.asset_id, m.role]))); setError(''); }, [item.id, item.revision, item.members]);
  const changes = Object.fromEntries(item.members.filter(m => draft[m.asset_id] && draft[m.asset_id] !== m.role).map(m => [m.asset_id, draft[m.asset_id]]));
@@ -82,7 +82,7 @@ function CaseCard({ item, canEdit, onSaved }: { item: Project; canEdit: boolean;
   });
  }
  async function run(action: 'roles' | 'evaluate') {
-  if (!canEdit || busy) return;
+  if (busy) return;
   setBusy(action); setError(''); setNotice('');
   try {
    await request(`/projects/${encodeURIComponent(item.id)}/${action}`, 'POST', { expected_revision: item.revision, ...(action === 'roles' ? { roles: changes } : {}) });
@@ -98,7 +98,7 @@ function CaseCard({ item, canEdit, onSaved }: { item: Project; canEdit: boolean;
   <div className="project-case-meta"><span>{coverage[(item.source_snapshot?.manifest || item.source_project.manifest).coverage_state] || '完整性未知'}</span><span>{item.source_project.identity_status === 'verified' ? '来源条目身份已核实' : '来源条目身份待核实'}</span>{url && <a href={url} target="_blank" rel="noopener noreferrer">查看原始来源 ↗</a>}</div>
   {item.source_snapshot && <p className="project-note">正文图片：预计 {count(item.source_snapshot.manifest.expected_count)} · 已发现 {count(item.source_snapshot.manifest.discovered_count)} · 已关联 {count(item.source_snapshot.acquired_count)}。{item.source_snapshot.excluded_member_count > 0 && `另有 ${item.source_snapshot.excluded_member_count} 张封面或历史图片未计入本次正文清单。`}{item.source_snapshot.stale ? '图片关系已变化，需要重新核对来源快照。' : item.source_snapshot.proof.stop_reason === 'explicit_full_page_modules_exhausted' ? '来源已声明整页加载结束，正文模块清单一致。' : '来源结束证据或图片获取仍不完整。'}</p>}
   <div className="project-members">{(expanded ? item.members : item.members.slice(0, 6)).map((member, index) => <div className="project-member" key={member.asset_id}>
-   <Thumbnail member={member} /><div className="project-member-content"><span className="project-member-title">{member.title || `图片 ${index + 1}`}</span>{canEdit ? <label>图片角色<select aria-label={`${title} 图片 ${index + 1} 角色`} value={draft[member.asset_id] || member.role} disabled={!!busy} onChange={e => selectRole(member.asset_id, e.target.value as Role)}>{(Object.entries(roles) as [Role, string][]).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label> : <span className="project-role">{roles[member.role] || '未指定'}</span>}</div>
+   <Thumbnail member={member} /><div className="project-member-content"><span className="project-member-title">{member.title || `图片 ${index + 1}`}</span><label>图片角色<select aria-label={`${title} 图片 ${index + 1} 角色`} value={draft[member.asset_id] || member.role} disabled={!!busy} onChange={e => selectRole(member.asset_id, e.target.value as Role)}>{(Object.entries(roles) as [Role, string][]).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label></div>
   </div>)}</div>
   {item.members.length > 6 && <button className="text-button" onClick={() => setExpanded(v => !v)}>{expanded ? '收起图片' : `展开全部 ${item.members.length} 张图片`}</button>}
   {!item.members.length && <p className="project-note">这个项目尚未关联图片，暂不能核验为有效案例。</p>}
@@ -108,11 +108,11 @@ function CaseCard({ item, canEdit, onSaved }: { item: Project; canEdit: boolean;
    return <li key={key}><strong>{key} · {label}</strong><span>{gate?.status === 'passed' ? '通过' : gate?.status === 'blocked' ? '未通过' : '未知'}</span>{gate?.reasons?.length ? <p>{Array.from(new Set(gate.reasons.map(reason => reasons[reason] || '证据尚不完整，需要进一步核对'))).join('；')}</p> : null}</li>;
   })}</ul></details>}
   {error && <Failure message={error} />}{notice && <p className="project-notice" role="status">{notice}</p>}
-  {canEdit && <div className="project-case-actions"><div>{dirty && <span className="project-unsaved">角色尚未保存</span>}<small>核验只检查现有证据，不调用模型、不生成发布包。</small></div><button className="button secondary small" disabled={!!busy || !dirty} onClick={() => run('roles')}>{busy === 'roles' ? '正在保存…' : '保存角色'}</button><button className="button primary small" disabled={!!busy || dirty} title={dirty ? '请先保存角色再核验' : undefined} onClick={() => run('evaluate')}>{busy === 'evaluate' ? '正在核验…' : '核验资格'}</button></div>}
+  <div className="project-case-actions"><div>{dirty && <span className="project-unsaved">角色尚未保存</span>}<small>核验只检查现有证据，不调用模型、不生成发布包。</small></div><button className="button secondary small" disabled={!!busy || !dirty} onClick={() => run('roles')}>{busy === 'roles' ? '正在保存…' : '保存角色'}</button><button className="button primary small" disabled={!!busy || dirty} title={dirty ? '请先保存角色再核验' : undefined} onClick={() => run('evaluate')}>{busy === 'evaluate' ? '正在核验…' : '核验资格'}</button></div>
  </article>;
 }
 
-export default function Projects({ canEdit }: { canEdit: boolean }) {
+export default function Projects() {
  const [report, setReport] = useState<Report | null>(null), [data, setData] = useState<Page | null>(null);
  const [day, setDay] = useState(''), [page, setPage] = useState(1), [refresh, setRefresh] = useState(0), [summaryRefresh, setSummaryRefresh] = useState(0);
  const [reportLoading, setReportLoading] = useState(true), [listLoading, setListLoading] = useState(true), [reportError, setReportError] = useState(''), [listError, setListError] = useState('');
@@ -126,9 +126,8 @@ export default function Projects({ canEdit }: { canEdit: boolean }) {
  }, [page, refresh]);
  function saved(item: Project) { setData(old => old ? { ...old, items: old.items.map(value => value.id === item.id ? item : value) } : old); setSummaryRefresh(value => value + 1); }
  const maxPage = Math.max(1, Math.ceil((data?.total || 0) / (data?.page_size || 20)));
- return <section className="project-page" aria-label="案例生产监控">
-  <header className="page-heading"><div><p className="eyebrow">PROJECT PRODUCTION</p><h1>把图片，整理成有依据的案例。</h1><p className="subtitle">看清来源、项目关系和资格缺口，再判断哪些设计参考真正可用。</p></div><button className="button secondary" disabled={reportLoading || listLoading} onClick={() => setRefresh(value => value + 1)}>刷新数据</button></header>
-  {!canEdit && <p className="project-viewer">只读账号 · 可查看统计、图片与核验记录；修改角色及核验需要编辑权限。</p>}
+ return <section className="project-page" aria-label="来源与交付核验">
+  <header className="page-heading"><div><h1>来源与交付核验</h1><p className="subtitle">查看来源日报、核对图片关系，排查交付缺口。</p></div><button className="button secondary" disabled={reportLoading || listLoading} onClick={() => setRefresh(value => value + 1)}>刷新数据</button></header>
   <div className="project-section-title"><div><h2>来源日报</h2><p>北京时间自然日；图片与条目统计属于所选日期。</p></div><label>统计日期<input type="date" aria-label="统计日期" value={day || report?.day || ''} onChange={e => setDay(e.target.value)} /></label></div>
   {reportError ? <Failure message={reportError} retry={() => setSummaryRefresh(value => value + 1)} /> : reportLoading ? <p className="project-loading" role="status" aria-busy="true">正在读取来源日报…</p> : report && <>
    <div className="project-metrics" aria-label="四项生产指标">{[
@@ -141,7 +140,7 @@ export default function Projects({ canEdit }: { canEdit: boolean }) {
    <details className="project-inventory"><summary>当前库存 · 来源项目记录 {count(report.source_project_records)}，未关联素材 {count(report.unlinked_asset_records)}</summary><p className="project-note">以下是当前保留记录，与所选日期的新增量分开；不以两者相除计算通过率。发现量与积压年龄缺少完整台账时保留未知。</p><div className="project-inventory-grid">{report.sources.map(source => <div key={source.source_id}><strong>{sourceLabel(source.source_id)}</strong><span>来源项目记录 {count(source.source_project_records)}</span><span>来源内已核实项目 {count(source.confirmed_source_projects)}</span><span>发现项目 {count(source.discovered_projects)} · 发现图片 {count(source.discovered_images)}</span><span>积压年龄：{source.backlog_age_seconds == null ? '未知' : `${count(Math.ceil(source.backlog_age_seconds / 60))} 分钟`}</span><span>最近核验通过 {count(source.qualification_states?.qualified ?? 0)} · 证据过期 {count(source.qualification_states?.stale ?? 0)}</span><span>{Object.entries(coverage).map(([key, label]) => `${label} ${count(source.manifest_states ? source.manifest_states[key] ?? 0 : null)}`).join(' / ')}</span></div>)}</div></details>
   </>}
   <div className="project-section-title project-current-title"><div><h2>当前案例记录</h2><p>按当前库存分页展示，不按上方日报日期筛选；先指定主图，再检查资格依据。</p></div><span>{count(data?.total)} 条</span></div>
-  {listError ? <Failure message={listError} retry={() => setRefresh(value => value + 1)} /> : listLoading ? <p className="project-loading" role="status" aria-busy="true">正在读取案例记录…</p> : data?.items.length ? <div className="project-list">{data.items.map(item => <CaseCard key={item.id} item={item} canEdit={canEdit} onSaved={saved} />)}</div> : <div className="project-empty"><h3>还没有项目案例记录</h3><p>图片需要先保存来源项目关系，才会出现在这里。现有图片不会因为此处为空而丢失。</p></div>}
+  {listError ? <Failure message={listError} retry={() => setRefresh(value => value + 1)} /> : listLoading ? <p className="project-loading" role="status" aria-busy="true">正在读取案例记录…</p> : data?.items.length ? <div className="project-list">{data.items.map(item => <CaseCard key={item.id} item={item} onSaved={saved} />)}</div> : <div className="project-empty"><h3>还没有项目案例记录</h3><p>图片需要先保存来源项目关系，才会出现在这里。现有图片不会因为此处为空而丢失。</p></div>}
   {data && data.total > 0 && <nav className="project-pagination" aria-label="案例分页"><button className="button secondary small" disabled={listLoading || page <= 1} onClick={() => setPage(value => value - 1)}>上一页</button><span>第 {page} / {maxPage} 页</span><button className="button secondary small" disabled={listLoading || page >= maxPage} onClick={() => setPage(value => value + 1)}>下一页</button></nav>}
  </section>;
 }

@@ -6,6 +6,7 @@ is started. Spools belonging to other hosts require their own recovery point.
 """
 from contextlib import ExitStack, closing
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -75,9 +76,15 @@ def _inventory(root, published):
     if key_file and Path(key_file).exists():
         key_stat = Path(key_file).stat()
         key_identity = (key_stat.st_dev, key_stat.st_ino)
+    from .image_storage import expected_volume, checked_volume, MOUNT
+    expected = expected_volume(root / "images")
+    if expected is not None:
+        with checked_volume(root / "images", expected):
+            pass
     for parent, folders, prefix in (
         (root, ("workbench.sqlite3", "users.json", "images", "analysis-journal-v1",
                 "collector-spool", ".publication-process-v1", "operations/daily-pilot"), ""),
+        (root, (MOUNT,) if expected is not None else (), ""),
         (published, ("latest.json", "withdrawals", "releases", "v3", "libraries", ".workbench"), "published/"),
     ):
         _check_path(parent)
@@ -85,7 +92,11 @@ def _inventory(root, published):
             _check_path((parent / folder).parent)
             for path in _walk(parent / folder):
                 relative = prefix + path.relative_to(parent).as_posix()
+                if folder == MOUNT:
+                    relative = "images/" + path.relative_to(root / MOUNT).as_posix()
                 if managed(relative):
+                    if relative in entries:
+                        raise ValueError("图片两个目录存在同名文件，请核对后备份")
                     info = path.stat()
                     if not stat.S_ISREG(info.st_mode):
                         raise ValueError("备份源必须是普通文件")
@@ -104,12 +115,78 @@ def _sqlite_reader(path):
     return sqlite3.connect(uri + "?mode=ro", uri=True)
 
 
+def _verify_spool(root, files, name, store_db, expected):
+    from .collection_tasks import confirmed_import, outcome
+    from .collector_spool import MAX_IMAGE
+
+    folder = name.rsplit("/", 1)[0]
+    with closing(_sqlite_reader(root / name)) as spool:
+        jobs = spool.execute("""SELECT task_id,source,state,sha,size,error FROM jobs
+            WHERE state NOT IN ('done','rejected') AND
+            (sha IS NOT NULL OR size IS NOT NULL OR state IN ('staged','uploading','unknown'))""")
+        for task_id, source, state, sha, size, error in jobs:
+            bound = expected.pop(task_id, None)
+            if bound is not None and bound != (source, sha, size):
+                raise ValueError("暂存任务与工作台登记的图片摘要或长度不符")
+            # A contradictory receipt can also arrive before the first download.
+            if state == "unknown" and error == "receipt_mismatch" and sha is None and size is None:
+                continue
+            if not isinstance(sha, str) or not re.fullmatch(SHA, sha) or type(size) is not int or not 0 < size <= MAX_IMAGE:
+                raise ValueError("暂存任务缺少有效的图片摘要或长度")
+            key = hashlib.sha256(task_id.encode()).hexdigest()
+            for suffix in (".blob", ".part"):
+                path = f"{folder}/{key}{suffix}"
+                if files.get(path) == sha and (root / path).stat().st_size == size:
+                    break
+            else:
+                # An upload may already have committed just before local cleanup.
+                # Only the original task's authoritative receipt can replace its bytes.
+                task = store_db.execute(
+                    "SELECT owner_kind,source_id,plan_id,run_id,actor,byte_count FROM collection_tasks WHERE id=?", (task_id,)
+                ).fetchone()
+                if task and task["source_id"] == source and task["byte_count"] == size:
+                    owner = {"kind": task["owner_kind"], "source_id": source, "run_id": task["run_id"], "actor": task["actor"]}
+                    if owner["kind"] == "plan_run":
+                        owner["plan_id"] = task["plan_id"]
+                    receipt = confirmed_import(outcome(store_db, task_id, owner), task_id, source, sha)
+                    if receipt:
+                        asset = store_db.execute("SELECT document FROM assets WHERE id=?", (receipt["asset_id"],)).fetchone()
+                        document = json.loads(asset["document"]) if asset else {}
+                        if document.get("sha256") == sha and files.get("images/" + document["image_file"]) == sha:
+                            continue
+                raise ValueError("暂存任务缺少可恢复的图片字节或匹配的已提交回执")
+        if expected:
+            raise ValueError("未结束的云端图片任务缺少暂存记录")
+
+
+def verify_spool_references(root, files):
+    ledgers = {name for name in files if name.startswith("collector-spool/") and name.endswith("/spool.sqlite3")}
+    with closing(_sqlite_reader(root / "workbench.sqlite3")) as db:
+        db.row_factory = sqlite3.Row
+        expected = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_tasks'").fetchone():
+            # External executor spools live on a different host. Only cloud plans
+            # bind the server checkpoint to a required ledger in this snapshot.
+            tasks = db.execute("""SELECT id,plan_id,source_id,image_sha,byte_count FROM collection_tasks
+                WHERE owner_kind='plan_run' AND image_sha IS NOT NULL
+                    AND status NOT IN ('committed','duplicate','failed','cancelled')""")
+            for row in tasks:
+                namespace = hashlib.sha256(row["plan_id"].encode()).hexdigest()
+                name = f"collector-spool/{namespace}/spool.sqlite3"
+                expected.setdefault(name, {})[row["id"]] = (row["source_id"], row["image_sha"], row["byte_count"])
+        if expected.keys() - ledgers:
+            raise ValueError("未结束的云端图片任务缺少暂存数据库")
+        for name in ledgers:
+            _verify_spool(root, files, name, db, expected.get(name, {}))
+
+
 def verify_references(root, files):
     """Detect incomplete inventories even when all COPIED files hash correctly."""
     def require_hash(name, expected):
         if not isinstance(expected, str) or files.get(name) != expected:
             raise ValueError("备份引用的文件缺失、格式未支持或摘要不符")
 
+    verify_spool_references(root, files)
     with closing(_sqlite_reader(root / "workbench.sqlite3")) as db:
         for raw, in db.execute("SELECT document FROM assets"):
             asset = json.loads(raw)

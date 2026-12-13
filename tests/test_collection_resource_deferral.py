@@ -28,6 +28,16 @@ def test_http503_preserves_spool_and_reconciles_before_upload_retry(env, tmp_pat
         requests.append((method, url))
         return original(method, url, **kwargs)
     monkeypatch.setattr(client, 'request', restored)
+    from omnisignal.knowledge import resource_control
+    with monkeypatch.context() as pressured:
+        pressured.setattr(resource_control, '_memory', lambda: (805306368, 786432000, 18874368, 'cgroup_v2'))
+        for _ in range(2):
+            CollectorPipeline(Spool(spool.root, min_free=0), gateway, download).run_once()
+        assert not any(method == 'POST' and url.endswith(('/claim','/assets')) for method, url in requests)
+        outcome = gateway.outcome('behance', task_id)
+        assert (outcome['status'], outcome['generation']) == ('reconciling', 1)
+        assert len(calls) == 1
+    requests.clear()
     CollectorPipeline(Spool(spool.root, min_free=0), gateway, download).run_once()
     assert len(calls) == 1
     assert not spool.rows()

@@ -16,6 +16,7 @@ import uuid
 
 from PIL import Image
 
+from .image_storage import image_path as stored_image_path, verify_original, write_pair
 from .filesystem_paths import sha256_file
 
 
@@ -141,6 +142,10 @@ class Store:
             project_cases.initialize_schema(db)
             collection_tasks.initialize_schema(db)
             case_qualification.initialize_schema(db)
+            from . import inspiration_methods
+            inspiration_methods.initialize(db)
+            from .emergence.schema import initialize as initialize_emergence
+            initialize_emergence(db)
         if recover_publications:
             self.recover_withdrawals()
 
@@ -229,8 +234,8 @@ class Store:
         sha = hashlib.sha256(content).hexdigest()
         asset_id = hashlib.sha256((sha + "\n" + source_url + "\n" + meta.get("project_id", "")).encode()).hexdigest()[:32]
         extension = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[kind]
-        image_path = self.images / (sha + "." + extension)
-        thumb_path = self.images / (sha + "-thumb.jpg")
+        image_name = sha + "." + extension
+        thumb_name = sha + "-thumb.jpg"
         permissions = meta.get("permissions") or {}
         require(isinstance(permissions, dict) and all(v in {"unknown", "allowed", "denied"} for v in permissions.values()), "用途权限无效")
         purposes = meta.get("purposes", [])
@@ -239,8 +244,8 @@ class Store:
         asset = {"id": asset_id, "title": meta["title"].strip(), "brand": meta.get("brand", ""),
                  "source_url": source_url, "source_image_url": meta.get("source_image_url", ""),
                  "source_id": meta.get("source_id", "manual"), "project_id": meta.get("project_id", asset_id),
-                 "width": width, "height": height, "sha256": sha, "image_file": image_path.name,
-                 "thumbnail_file": thumb_path.name, "status": "pending", "purposes": list(dict.fromkeys(purposes)),
+                 "width": width, "height": height, "sha256": sha, "image_file": image_name,
+                 "thumbnail_file": thumb_name, "status": "pending", "purposes": list(dict.fromkeys(purposes)),
                  "kind": "uncertain", "reason": "待人工核对广告相关性", "description": meta.get("description", ""),
                  "ocr_text": "", "permissions": {k: "unknown" for k in ("display", "analysis", "export")},
                  "permission_note": "", "revision": 1,
@@ -296,10 +301,12 @@ class Store:
             if not existing and deduplicate_images:
                 existing = db.execute("SELECT document FROM assets WHERE json_extract(document,'$.sha256')=? LIMIT 1", (sha,)).fetchone()
             if existing:
+                saved = json.loads(existing[0])
+                require(saved.get("sha256") == sha, "stored_original_sha_mismatch")
+                verify_original(stored_image_path(self.images, saved["image_file"]), sha, len(content))
                 if collection_lease is not None:
                     local_agent.record_import(self, db, asset["source_id"], collection_lease,
-                                              sha, json.loads(existing[0])["id"], False)
-                saved = json.loads(existing[0])
+                                              sha, saved["id"], False)
                 relationships_and_task(saved, False)
                 return {**saved, "created": False}
             known_content = db.execute("SELECT 1 FROM assets WHERE json_extract(document,'$.sha256')=? LIMIT 1", (sha,)).fetchone()
@@ -311,11 +318,7 @@ class Store:
                           source_budget(self, asset["source_id"], totals=progress_in_transaction(self, db)))
                 require(budget["allowed_remaining"] is None or budget["allowed_remaining"] > 0,
                         "collection_quota_exhausted")
-            for path, data in ((image_path, content), (thumb_path, thumbnail)):
-                if not path.exists():
-                    temporary = path.with_name(uuid.uuid4().hex + ".tmp")
-                    temporary.write_bytes(data)
-                    temporary.replace(path)
+            write_pair(self.images, image_name, content, thumb_name, thumbnail)
             db.execute("INSERT INTO assets VALUES(?,?,?,?,?)", (asset_id, encode(asset), "pending", 1, asset["created_at"]))
             self.audit(db, asset_id, actor, "import", {"source_id": asset["source_id"], "legacy": asset["legacy"]})
             if collection_lease is not None:
@@ -323,20 +326,27 @@ class Store:
             relationships_and_task(asset, True)
         return {**asset, "created": True}
 
-    def asset(self, asset_id):
+    def asset(self, asset_id, *, include_sources=False):
         from .review import describe_review
         with self.db() as db:
             row = db.execute("SELECT * FROM assets WHERE id=?", (asset_id,)).fetchone()
             require(row is not None, "素材不存在")
             result = asset_from_row(row)
+            if include_sources:
+                from .project_cases import reader_sources
+                result["source_groups"] = reader_sources(db, result)
             result["audit"] = [{**dict(r), "details": json.loads(r["details"])} for r in db.execute(
                 "SELECT actor,action,at,details FROM audit WHERE entity=? ORDER BY id DESC LIMIT 100", (asset_id,))]
             return describe_review(result, db)
 
-    def list_assets(self, status="accepted", q="", purpose="", page=1, page_size=24, processing_group=""):
+    def list_assets(self, status="accepted", q="", purpose="", page=1, page_size=24, processing_group="", *, medium="", industry="", task=""):
+        from omnisignal.knowledge.taxonomy import TAXONOMY
         from .review import describe_review
+        from .taxonomy import taxonomy_status
         require(status in {"accepted", "pending", "supplemental", "excluded", "all"}, "素材状态无效")
         require(purpose in {"", "brand", "conversion"}, "广告分类无效")
+        filters = {"medium": medium, "industry": industry, "task": task}
+        has_taxonomy_filter = any(filters.values())
         require(processing_group in {"", "waiting_analysis", "technical_failure", "quality_issue", "unclassified", "stale", "ready", "published"}, "处理分组无效")
         where, args = [], []
         if status != "all":
@@ -347,20 +357,30 @@ class Store:
             args.extend([term] * 3)
         if purpose:
             where.append("EXISTS(SELECT 1 FROM json_each(assets.document,'$.purposes') WHERE value=?)"); args.append(purpose)
+        for group, tag in filters.items():
+            if tag:
+                require(tag in TAXONOMY[group], {"medium": "媒介分类无效", "industry": "行业分类无效", "task": "设计任务分类无效"}[group])
+                where.append("EXISTS(SELECT 1 FROM json_each(assets.document, ?) WHERE value=?)")
+                args.extend((f"$.reviewed_taxonomy.tags.{group}", tag))
         condition = " WHERE " + " AND ".join(where) if where else ""
         with self.db() as db:
-            if processing_group:
+            if processing_group or has_taxonomy_filter:
                 # Derive freshness/quality before pagination. Filtering a page in
                 # the browser would hide matching items on subsequent pages.
                 matches = []
                 total = 0
                 start = (page - 1) * page_size
                 for row in db.execute("SELECT * FROM assets" + condition + " ORDER BY created_at DESC,id", args):
-                    item = describe_review(asset_from_row(row), db)
-                    if item.get("processing_group") == processing_group:
-                        if start <= total < start + page_size:
-                            matches.append(item)
-                        total += 1
+                    item = asset_from_row(row)
+                    if has_taxonomy_filter and taxonomy_status(item) != "current":
+                        continue
+                    if processing_group:
+                        item = describe_review(item, db)
+                        if item.get("processing_group") != processing_group:
+                            continue
+                    if start <= total < start + page_size:
+                        matches.append(item if processing_group else describe_review(item, db))
+                    total += 1
                 return {"items": matches, "total": total, "page": page, "page_size": page_size}
             total = db.execute("SELECT count(*) FROM assets" + condition, args).fetchone()[0]
             rows = db.execute("SELECT * FROM assets" + condition + " ORDER BY created_at DESC,id LIMIT ? OFFSET ?", (*args, page_size, (page-1)*page_size))
@@ -410,8 +430,8 @@ class Store:
             require(item.get("publication_status") != "withdrawn" or item["status"] != "accepted",
                     "此素材已永久撤回，原素材 ID 不得重新收录发布")
             if "reviewed_analysis" in body or "reviewed_taxonomy" in body:
-                image_path = self.images / item["image_file"]
-                require(image_path.parent.resolve() == self.images.resolve() and image_path.is_file()
+                image_path = stored_image_path(self.images, item["image_file"])
+                require(image_path.is_file()
                         and not image_path.is_symlink() and image_path.stat().st_size <= 10 * 1024 * 1024,
                         "审核图片路径或大小无效")
                 require(sha256_file(image_path) == item["sha256"], "图片内容已变化，请重新导入并审核")
@@ -423,6 +443,8 @@ class Store:
             if item.get("analysis_suggestion_revision") != item["revision"]:
                 item["analysis_status"] = "not_analyzed"
             db.execute("UPDATE assets SET document=?,status=?,revision=? WHERE id=?", (encode(item),item["status"],item["revision"],asset_id))
+            from .inspiration_methods import index_asset
+            index_asset(db, item)
             self.audit(db, asset_id, actor, "review", {"revision":item["revision"], "status":item["status"], "purposes":item["purposes"], "reason":item["reason"], "permissions":item["permissions"], "permission_note":item["permission_note"], "analysis_reviewed": "reviewed_analysis" in body, "source_job_id": item.get("reviewed_analysis", {}).get("source_job_id") if "reviewed_analysis" in body else None})
             if "reviewed_taxonomy" in body:
                 self.audit(db, asset_id, actor, "taxonomy_review", {"revision": item["revision"],

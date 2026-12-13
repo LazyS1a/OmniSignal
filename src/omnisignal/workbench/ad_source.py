@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit
 
 from lxml import html
 
-from omnisignal.knowledge.design_sources import canonical_url
+from omnisignal.knowledge.design_sources import canonical_url, require_article_identity
 
 
 CONFIG = {
@@ -51,6 +51,7 @@ def extract_article(document, url):
     if not is_project(url):
         raise ValueError("outside_ad_project_scope")
     page = html.fromstring(document)
+    require_article_identity(page, url)
     roots = page.cssselect("#com-right")
     media_roots = page.cssselect("#com-left .com-media")
     # Both structures were observed in public static Outdoor project pages.

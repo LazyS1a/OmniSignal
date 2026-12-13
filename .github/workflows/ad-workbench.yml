@@ -12,7 +12,11 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Exercise the same finite cgroup-v2 memory budget used by the decoder.
+    container:
+      image: node:24-bookworm
+      options: --memory 5g --memory-swap 5g
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9
@@ -20,7 +24,7 @@ jobs:
           version: "0.12.8"
           python-version: "3.12.9"
       - run: uv sync --frozen --group dev --extra ui --extra crawl
-      - run: uv run pytest -q
+      - run: PYTHONPATH="$PWD/src" uv run pytest -q
       - run: uv run python -m compileall -q src tests
       - uses: actions/setup-node@v4
         with:
@@ -31,7 +35,5 @@ jobs:
         working-directory: frontend
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
-      - run: npm run test:smoke
+      - run: SMOKE_PYTHON="$PWD/../.venv/bin/python" npm run test:smoke
         working-directory: frontend
-        env:
-          SMOKE_PYTHON: ${{ github.workspace }}/.venv/bin/python

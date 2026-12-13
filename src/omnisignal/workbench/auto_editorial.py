@@ -19,7 +19,7 @@ import threading
 
 from omnisignal.knowledge.release import KnowledgeError, _lock, read_latest
 from .publishing import publish_store_assets, publication_snapshot_ids, select_capacity_batch, CAPACITY_FAILURES, current_publication_latest, publication_signed_exists
-from .review import apply_automated_review, fresh_review, validate_automated_quality
+from .review import apply_automated_review, fresh_review, review_blocker, validate_automated_quality
 from .store import Conflict, asset_row_consistent, encode, require, stamp
 from .taxonomy import fresh_taxonomy
 from .publication_use import ensure_table, permits_internal_delivery, validate_policy, library_recipient, target_delivered
@@ -105,6 +105,22 @@ class AutoEditorial:
         with self.store.db() as db:
             db.execute("INSERT OR REPLACE INTO auto_editorial_outcomes VALUES(?,?,?,?,?,?)",
                        (asset["id"], asset["revision"], asset.get("analysis_job_id") or "none", outcome, reason, stamp()))
+
+    def _shadow_review(self, asset, job, live_reason, specialized):
+        """Append an observation after the live decision; never enqueue or edit an asset."""
+        from .review import brand_evidence, evidence_blocker
+        import logging
+        import sqlite3
+        try:
+            suggestion = json.loads(job["suggestion"])
+            details = {"job_id": job["id"], "revision": asset["revision"], "sha256": asset["sha256"],
+                       "live_reason": live_reason, "brand": brand_evidence(suggestion, asset),
+                       "shadow_evidence_blocker": evidence_blocker(suggestion, suggestion["taxonomy"],
+                                                                  asset, legacy=not specialized)}
+            with self.store.db() as db:
+                self.store.audit(db, asset["id"], ACTOR, "review_evidence_shadow_v1", details)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:
+            logging.getLogger(__name__).warning("review shadow unavailable (%s)", type(error).__name__)
 
     def _record_local_io_failure(self, asset, job_id):
         """Bound local rechecks of the same paid result; never call the model."""
@@ -247,7 +263,7 @@ class AutoEditorial:
                     reasons["failed_job_needs_explicit_retry" if job and job["status"] in {"failed", "interrupted"} else "waiting_or_stale_job"] += 1
                     continue
                 if prior and prior["outcome"] == "manual_required" and not specialized:
-                    reasons["manual_review_required"] += 1
+                    reasons["manual_review_required" if prior["reason"] == "freshness_or_quality_gate" else prior["reason"]] += 1
                     continue
                 if prior and prior["outcome"] == "exception_held" and hold and hold[0] == fingerprint:
                     reasons[prior["reason"]] += 1
@@ -264,16 +280,18 @@ class AutoEditorial:
                 attempted += 1
                 review_identity = (asset["id"], asset["revision"], job_id)
                 try:
+                    review_input = asset
                     asset = apply_automated_review(self.store, asset["id"], asset["revision"], job_id)
                     self._clear_local_retry(review_identity)
                     result["reviewed"] += 1
+                    self._shadow_review(review_input, job, "accepted", specialized)
                 except OSError:
                     reasons[self._record_local_io_failure(asset, job_id)] += 1
                     continue
-                except (Conflict, KeyError, TypeError):
-                    reason = "content_quality_attention" if specialized else "manual_review_required"
-                    self._record(asset, "exception_held" if specialized else "manual_required",
-                                 reason if specialized else "freshness_or_quality_gate")
+                except (Conflict, KeyError, TypeError) as error:
+                    reason = review_blocker(error, "content_quality_attention" if specialized else "manual_review_required")
+                    self._record(asset, "exception_held" if specialized else "manual_required", reason)
+                    self._shadow_review(asset, job, reason, specialized)
                     if specialized:
                         with self.store.db() as db:
                             db.execute("INSERT OR REPLACE INTO auto_editorial_quality_holds VALUES(?,?,?,?)", (*review_identity, fingerprint))
@@ -445,6 +463,14 @@ class AutoEditorial:
                     config = self.configuration()
                     interval = config["interval_seconds"] if config else interval
                     self.tick()
+                    if config and config['enabled'] and not self._stop.is_set():
+                        from .case_qualification import recheck_next
+                        try:
+                            recheck_next(self.store, policy=config.get('publication_authorized'),
+                                         publication_root=self.publication_root)
+                        except (ValueError, OSError) as error:
+                            import logging
+                            logging.getLogger(__name__).warning('case qualification deferred (%s)', type(error).__name__)
                 except Exception:
                     # Do not leak provider bodies/materials or convert an error
                     # into a retry of a billable model request.

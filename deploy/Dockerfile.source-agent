@@ -1,0 +1,11 @@
+ARG WORKBENCH_IMAGE
+FROM ${WORKBENCH_IMAGE}
+ARG SOURCE_COMMIT
+ENV OMNISIGNAL_SOURCE_COMMIT=${SOURCE_COMMIT} OMNISIGNAL_SOURCE_TRANSPORT=public-http
+LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
+COPY src/omnisignal /app/src/omnisignal
+COPY scripts/workbench_source_agent.py /app/scripts/
+COPY deploy/cloud-source-entrypoint.py /app/scripts/
+HEALTHCHECK NONE
+ENTRYPOINT ["python", "-B", "/app/scripts/cloud-source-entrypoint.py"]
+CMD []

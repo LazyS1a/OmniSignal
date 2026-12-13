@@ -176,3 +176,31 @@ def test_entire_pipeline_first_once_then_source_change_invalidates(tmp_path,monk
     assert case_qualification.evaluate(store,c['id'],c['revision'],'fixture',publication_root=root)['qualified']
     with store.db() as db:
         assert db.execute("SELECT count(*) FROM case_qualification_events WHERE event_type='first_qualified'").fetchone()[0]==1
+
+
+def test_role_assignment_requires_current_capture_binding_and_rolls_back(setup):
+    store, asset, case = setup
+    args = store, case["id"], case["revision"], PAGE, document(wrapper()), 200, "fixture-operator"
+    with pytest.raises(ValueError, match="project_role_binding_missing"):
+        project_snapshots.register(*args, roles={"0" * 64: "hero"})
+    with store.db() as db:
+        assert project_snapshots.current(db, case) is None
+    key = hashlib.sha256(asset["source_image_url"].encode()).hexdigest()
+    proof = project_snapshots.register(*args, roles={key: "hero"})
+    with store.db() as db:
+        updated = project_cases.get_case(db, case["id"])
+    assert updated["hero_asset_id"] == asset["id"]
+    assert updated["source_snapshot"]["id"] == proof["id"]
+    assert not updated["source_snapshot"]["stale"]
+
+
+def test_external_sources_preserve_distinct_end_evidence():
+    from test_huaban_detail_source import PIN_URL, document as pin_document
+    from test_automatic_sources import ZURL
+    pin = project_snapshots.capture_proof("huaban", PIN_URL, pin_document(), 200)
+    assert pin["completeness"]["expected_count"] == 1
+    assert pin["completeness"]["stop_reason"] == "pin_declared_original"
+    doc = f'<meta property="og:url" content="{ZURL}"><meta property="og:image" content="https://img.zcool.cn/community/cover.png">'
+    project = project_snapshots.capture_proof("zcool", ZURL, doc, 200)
+    assert project["completeness"]["discovery_state"] == "partial"
+    assert project["completeness"]["expected_count"] is None

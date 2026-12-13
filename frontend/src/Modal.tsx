@@ -12,7 +12,7 @@ export default function Modal({ title, children, onClose, wide = false }: { titl
   function keys(e: KeyboardEvent) {
    if (e.key === 'Escape') closeRef.current();
    if (e.key === 'Tab') {
-    const els = Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]') || []).filter(el => el.offsetParent !== null);
+    const els = Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],summary') || []).filter(el => el.offsetParent !== null);
     const first = els[0], last = els[els.length - 1];
     if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) { e.preventDefault(); last?.focus(); }
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }

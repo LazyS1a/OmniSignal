@@ -89,6 +89,34 @@ def test_classification_only_review_binds_operator_and_exact_revision_without_pe
         assert audit["actor"] == "synthetic-reviewer" and json.loads(audit["details"])["tags"] == review["tags"]
 
 
+def test_medium_filter_counts_current_reviews_before_pagination(setup):
+    app, first, _ = setup
+    store = app.state.store
+    classify(store, first)
+    for color in ("red", "green"):
+        image = io.BytesIO()
+        Image.new("RGB", (160, 120), color).save(image, "PNG")
+        item = store.import_asset({"title": color, "source_url": "https://example.invalid/" + color}, image.getvalue())
+        reviewed = store.review(item["id"], {"expected_revision": item["revision"], "status": "accepted",
+            "kind": "reference", "reason": "确认设计参考", "reviewed_taxonomy": content()}, "operator", "operator")
+        if color == "green":
+            store.review(item["id"], {"expected_revision": reviewed["revision"], "reason": "再次核对"}, "operator", "operator")
+    pages = [store.list_assets(medium="packaging", page=n, page_size=1) for n in (1, 2, 3)]
+    assert [p["total"] for p in pages] == [2, 2, 2]
+    assert {i["title"] for p in pages for i in p["items"]} == {first["title"], "red"}
+    assert pages[2]["items"] == []
+    assert store.list_assets(q="red", medium="packaging")["total"] == 1
+    assert store.list_assets(industry="food-beverage", task="series")["total"] == 2
+    assert store.list_assets(medium="packaging", industry="food-beverage", task="launch")["total"] == 0
+    assert store.list_assets(q="red", medium="packaging", industry="food-beverage", task="series")["total"] == 1
+    with pytest.raises(Conflict, match="设计任务分类无效"):
+        store.list_assets(task="packaging")
+    assert store.list_assets(medium="poster")["total"] == 0
+    assert store.list_assets()["total"] == 3
+    with pytest.raises(Conflict, match="媒介分类无效"):
+        store.list_assets(medium="unknown")
+
+
 def test_reviewed_tags_and_evidence_survive_signed_publication(setup):
     app, item, key = setup
     store = app.state.store

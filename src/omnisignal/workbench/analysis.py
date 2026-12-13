@@ -18,6 +18,7 @@ import httpx
 from PIL import Image
 
 from omnisignal.knowledge.release import KnowledgeError, _lock
+from .image_storage import image_path as stored_image_path
 from .store import Conflict, asset_from_row, asset_row_consistent, encode, require, stamp
 from omnisignal.knowledge.taxonomy import TAXONOMY
 from .suggestion_contract import DESIGN_FIELDS, SuggestionError, validated_result
@@ -732,8 +733,8 @@ class AnalysisService:
                     "failure_code": None, "presentation_unavailable": True}
 
     def _image_content(self, asset):
-        path = self.store.images / asset["image_file"]
-        require(path.parent.resolve() == self.store.images.resolve() and not path.is_symlink()
+        path = stored_image_path(self.store.images, asset["image_file"])
+        require(not path.is_symlink()
                 and path.is_file() and 0 < path.stat().st_size <= MAX_ANALYSIS_SOURCE_BYTES, "分析原图必须为本地文件且不超过 10 MiB")
         with path.open('rb') as stream:
             content = stream.read(MAX_ANALYSIS_SOURCE_BYTES + 1)

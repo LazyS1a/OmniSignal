@@ -121,4 +121,11 @@ def test_access_identity_and_ambiguous_metadata_remain_blocking(env,tmp_path,rea
     assert result['status']=='blocked'
     assert not result['terminal_rejected']
     assert result['spool_states'].get('rejected',0)==0
-    assert len(QualityReader.downloads)==13
+    if reason in {'robots_denied', 'access_denied'}:
+        assert QualityReader.downloads == [1]
+        assert result['spool_states'] == {'blocked': 1, 'pending': 12}
+        with app.state.store.db() as db:
+            assert db.execute("SELECT count(*) FROM collection_tasks WHERE status='ready' AND generation=0").fetchone()[0] == 12
+            assert db.execute("SELECT count(*) FROM collection_task_receipts").fetchone()[0] == 0
+    else:
+        assert len(QualityReader.downloads) == 13

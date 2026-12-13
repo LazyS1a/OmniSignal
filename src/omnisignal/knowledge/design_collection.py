@@ -28,6 +28,15 @@ USER_AGENT = "OmniSignal/0.2 (public design-media collection)"
 class FetchError(Exception):
     def __init__(self, code): self.code = code; super().__init__(code)
 
+class OversizedResponse(FetchError):
+    def __init__(self, content_type, prefix):
+        super().__init__("response_too_large")
+        self.image_header = (
+            (content_type == "image/jpeg" and prefix.startswith(b"\xff\xd8\xff"))
+            or (content_type == "image/png" and prefix.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (content_type == "image/webp" and prefix[:4] == b"RIFF" and prefix[8:12] == b"WEBP")
+        )
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs): return None
 
@@ -54,7 +63,7 @@ class PublicFetcher:
                     chunk = response.read(min(65536, cap + 1 - size))
                     if not chunk: break
                     chunks.append(chunk); size += len(chunk)
-                    if size > cap: raise FetchError("response_too_large")
+                    if size > cap: raise OversizedResponse(response.headers.get_content_type(), chunks[0][:12])
                     if time.monotonic() - started > 60: raise FetchError("response_timeout")
                 return b"".join(chunks), response.headers.get_content_type()
         except urllib.error.HTTPError as error:
@@ -86,7 +95,12 @@ class PublicFetcher:
 
     def get(self, url, *, image=False):
         self.check_access(url)
-        data, kind = self._request(url, 5_000_000)
+        try:
+            data, kind = self._request(url, 5_000_000)
+        except OversizedResponse as error:
+            if image and error.image_header:
+                raise FetchError("image_response_too_large") from None
+            raise
         if image:
             if kind not in {"image/jpeg", "image/png", "image/webp"}: raise FetchError("not_static_image")
         else:

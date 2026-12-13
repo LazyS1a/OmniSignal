@@ -13,11 +13,11 @@ def install(app, store, policy_loader):
         return value.get('publication_authorized') if value else None
 
     @app.get(BASE+'/projects/summary')
-    def summary(day:str|None=Query(None,max_length=10),identity=Depends(auth.principal)):
+    def summary(day:str|None=Query(None,max_length=10),identity=Depends(auth.operator)):
         return project_monitor.summary(store,day,policy=policy())
 
     @app.get(BASE+'/projects')
-    def projects(page:int=Query(1,ge=1,le=10000),identity=Depends(auth.principal)):
+    def projects(page:int=Query(1,ge=1,le=10000),identity=Depends(auth.operator)):
         current_policy=policy()
         with store.db() as db:
             db.execute('BEGIN')
@@ -26,7 +26,7 @@ def install(app, store, policy_loader):
                     'total':db.execute('SELECT count(*) FROM project_cases').fetchone()[0],'page':page,'page_size':20}
 
     @app.get(BASE+'/projects/{case_id}')
-    def project(case_id:str,identity=Depends(auth.principal)):
+    def project(case_id:str,identity=Depends(auth.operator)):
         with store.db() as db:
             db.execute('BEGIN')
             return project_monitor.public_case(store,db,case_id,policy=policy())
@@ -50,10 +50,20 @@ def install(app, store, policy_loader):
 
     @app.post(BASE+'/projects/{case_id}/source-snapshot')
     async def source_snapshot(case_id:str,request:Request,identity=Depends(auth.operator)):
-        from .project_snapshots import register
-        data=await body(request,5_000_000)
-        require(set(data)=={'expected_revision','source_url','html','http_status'},'invalid_project_snapshot_request')
-        return await run_in_threadpool(register,store,case_id,data['expected_revision'],data['source_url'],data['html'],data['http_status'],identity['actor'])
+        from .project_snapshots import MAX_CAPTURE_REQUEST_BYTES, register
+        data=await body(request,MAX_CAPTURE_REQUEST_BYTES)
+        require(set(data) - {'roles'} == {'expected_revision','source_url','html','http_status'},'invalid_project_snapshot_request')
+        return await run_in_threadpool(register,store,case_id,data['expected_revision'],data['source_url'],data['html'],data['http_status'],identity['actor'],roles=data.get('roles'))
+
+    @app.post(BASE+'/local-agent/{source}/source-snapshot')
+    async def collected_snapshot(source:str,request:Request,identity=Depends(auth.operator)):
+        from .project_snapshots import MAX_CAPTURE_REQUEST_BYTES, register_leased_capture
+        if source not in local_agent.SOURCES: raise HTTPException(404,'未知来源')
+        data=await body(request,MAX_CAPTURE_REQUEST_BYTES)
+        require(set(data)=={'run_id','lease_token','source_url','html','http_status'},'invalid_project_snapshot_request')
+        snapshot=await run_in_threadpool(register_leased_capture,store,data,identity['actor'],source)
+        return {'id':snapshot['id'],'coverage_state':snapshot['manifest']['coverage_state'],
+                'acquired_count':snapshot['acquired_count']}
 
     @app.post(BASE+'/local-agent/{source}/tasks/{action}')
     async def task_action(source:str,action:str,request:Request,identity=Depends(auth.operator)):
@@ -79,6 +89,9 @@ def install(app, store, policy_loader):
                 collection_tasks.get_task(db,data['args']['task_id'],owner)
                 check_claim(store,db,source,data['args']['task_id'])
             args=dict(data['args'])
+            if action=='reconcile':
+                from omnisignal.knowledge.resource_control import image_work_memory_block
+                args['reopen']=image_work_memory_block(store.root) is None
             if action in {'claim','reconcile','retry_preupload'}:
                 return getattr(collection_tasks,action)(db,args.pop('task_id'),owner,at=store.clock(),**args)
             if action=='checkpoint':

@@ -91,7 +91,7 @@ createRoot(document.getElementById('root')).render(React.createElement(SessionQu
   check(await behance.getByRole('button', { name: 'Behance运行一次' }).isDisabled(), 'offline-executor-cannot-queue-run');
   check((await huaban.innerText()).includes('11/09 00:06'), 'explicit-shanghai-time-in-other-browser-timezone');
   check(await page.getByText('全来源今日新增 46 / 500 张', { exact: true }).isVisible(), 'shared-quota-not-tripled');
-  check(await page.getByText('本机自动任务', { exact: true }).isVisible() && await page.getByText('0 个 / 0 个启用', { exact: true }).count() === 0, 'local-source-overview-not-mislabeled-as-no-plan');
+  check(await page.getByText('自动采集任务', { exact: true }).isVisible() && await page.getByText('0 个 / 0 个启用', { exact: true }).count() === 0, 'local-source-overview-not-mislabeled-as-no-plan');
   const interval = huaban.getByRole('spinbutton');
   await interval.fill('37');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

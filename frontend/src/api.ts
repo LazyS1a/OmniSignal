@@ -25,7 +25,9 @@ export type AnalysisDetails = {
 };
 export type AnalysisQuality = { status: 'passed' | 'needs_attention' | 'missing' | 'stale' | 'legacy'; profile?: string; issues: QualityIssue[]; inspiration_card?: InspirationCard; source_job_id?: string };
 export type Session = { authenticated: boolean; user?: { actor: string; role: string }; csrf_token?: string; setup_required?: boolean };
+export type SourceGroup = { source_id: string; url: string; is_work: boolean; images: Array<{ id: string; title: string }> };
 export type Asset = {
+ source_groups?: SourceGroup[];
  id: string; title: string; brand?: string; source_url?: string; image_url?: string; thumbnail_url?: string;
  width?: number; height?: number; status: Status; purposes: Purpose[]; kind: string; reason?: string;
  description?: string; ocr_text?: string; permissions: Permissions; revision: number; created_at?: string; project_id?: string; analysis_suggestion?: Suggestion; analysis_suggestion_revision?: number; analysis_suggestion_job_id?: string | null; reviewed_analysis?: ReviewedAnalysis; reviewed_analysis_status?: 'none' | 'current' | 'stale'; publication_status?: 'published' | 'withdrawn'; publication_use_status?: 'internal_policy' | 'stale' | 'original_permissions';

@@ -1,7 +1,7 @@
 """Strict model-suggestion wire contract, shared by acceptance and diagnostics."""
 from typing import Annotated, NotRequired, TypedDict
 
-from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, ValidationError, with_config
+from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, ValidationError, WithJsonSchema, with_config
 from pydantic_core import PydanticCustomError
 
 from omnisignal.knowledge.taxonomy import TAXONOMY
@@ -30,7 +30,7 @@ def _choice(allowed):
             raise PydanticCustomError("enum_invalid", "unknown choice")
         return item
 
-    return Annotated[str, AfterValidator(validate)]
+    return Annotated[str, AfterValidator(validate), WithJsonSchema({"type": "string", "enum": list(allowed)})]
 
 
 def _choices(allowed, *, ordered=False):

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,8 +18,8 @@ NOW = 1800000000.0
 BASE = "/workbench/api"
 
 
-@pytest.fixture
-def env(tmp_path, monkeypatch):
+@contextmanager
+def local_workbench(tmp_path, monkeypatch):
     for name in ("OMNISIGNAL_WORKBENCH_COLLECTION_SOURCE_QUOTAS", "OMNISIGNAL_WORKBENCH_COLLECTION_RESERVATIONS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OMNISIGNAL_WORKBENCH_COLLECTION_DAILY_IMAGES", "500")
@@ -38,6 +39,12 @@ def env(tmp_path, monkeypatch):
         assert response.status_code == 200
         client.headers["x-csrf-token"] = response.json()["csrf_token"]
         yield app, client, clock
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    with local_workbench(tmp_path, monkeypatch) as state:
+        yield state
 
 
 def start(client, source="behance"):
@@ -176,6 +183,8 @@ def test_project_mutations_reject_unauthorized_requests(env, access, expected):
         client.headers["x-csrf-token"] = login.json()["csrf_token"]
     else:
         del client.headers["x-csrf-token"]
+    for route in ("/projects", "/projects/summary", "/projects/" + case["id"]):
+        assert client.get(BASE + route).status_code == (200 if access == "no_csrf" else expected)
     for suffix, body in (("roles", {"expected_revision": 1, "roles": {item["id"]: "hero"}}),
                          ("evaluate", {"expected_revision": 1})):
         response = client.post(BASE + "/projects/" + case["id"] + "/" + suffix, json=body)
@@ -274,3 +283,34 @@ def test_missing_task_arguments_are_client_errors_without_mutation(env, action):
     response = task_call(client, lease, action, {})
     assert response.status_code in {409, 422}, response.text
     assert snapshot(app.state.store) == before
+
+
+def test_source_links_and_related_images_remain_available_to_viewer(env):
+    app, client, _ = env
+    store = app.state.store
+    first = store.import_asset(metadata(), image(1), "operator", deduplicate_images=True)
+    other = metadata()
+    other["title"] = "另一角度"
+    other["collection_evidence"]["image_sha256"] = hashlib.sha256(image(2)).hexdigest()
+    sibling = store.import_asset(other, image(2), "operator", deduplicate_images=True)
+    # Another source uses the same image bytes. This creates a link, not permission.
+    store.import_asset(metadata("zcool"), image(1), "operator", deduplicate_images=True)
+    detail = BASE + "/assets/" + first["id"]
+    link = detail + "/sources/" + sibling["id"] + "/image"
+    client.post(BASE + "/session", json={"username": "viewer", "password": "fixture-password"})
+    groups = client.get(detail).json()["source_groups"]
+    assert len(groups) == 2
+    assert all(set(group) == {"source_id", "url", "is_work", "images"} for group in groups)
+    assert all(group["is_work"] and group["images"] == [] for group in groups)
+    assert client.get(link).status_code == 404
+    patch = {"expected_revision": 1, "reason": "fixture", "permission_note": "fixture display",
+             "permissions": {"display": "allowed", "analysis": "unknown", "export": "unknown"}}
+    store.review(sibling["id"], patch, "admin", "admin")
+    groups = {group["source_id"]: group for group in client.get(detail).json()["source_groups"]}
+    assert groups["behance"]["images"] == [{"id": sibling["id"], "title": "另一角度"}]
+    assert groups["zcool"]["images"] == []
+    assert client.get(link).content == image(2)
+    patch["expected_revision"] = 2
+    patch["permissions"]["display"] = "denied"
+    store.review(sibling["id"], patch, "admin", "admin")
+    assert client.get(link).status_code == 404

@@ -89,6 +89,44 @@ def test_failed_image_does_not_mark_project_seen_or_repeat_automatically(env,tmp
         assert state['cursor']['seen']==[] and state['cursor']['pending_index']==2
 
 
+@pytest.mark.parametrize("interruption", ["before_register", "after_commit", "wrong_identity"])
+def test_registration_recovers_from_just_the_spool_on_next_source_lease(env, tmp_path, monkeypatch, interruption):
+    import shutil
+    from omnisignal.workbench.collector_pipeline import GatewayError, HTTPGateway
+    from omnisignal.workbench.collector_spool import Spool
+    app, client, _ = env
+    disk = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: disk._replace(free=10 * 1024**3))
+    Reader.project_count = Reader.images_per_project = 1
+    original = HTTPGateway.task
+    def disrupt(gateway, source, action, args):
+        if action != "register":
+            return original(gateway, source, action, args)
+        if interruption == "before_register":
+            raise GatewayError("unreachable")
+        result = original(gateway, source, action, args)
+        if interruption == "after_commit":
+            raise GatewayError("response_lost")
+        return {**result, "identity_key": "wrong"}
+
+    monkeypatch.setattr(HTTPGateway, "task", disrupt)
+    enable(client)
+    first = run(env, tmp_path, 5)
+    assert first["report_confirmed"] and not first["receipts"] and not Reader.downloads
+    spool = Spool(tmp_path / "spool")
+    assert spool.counts() == {"registering": 1}
+    with app.state.store.db() as db:
+        assert db.execute("SELECT count(*) FROM collection_tasks").fetchone()[0] == (interruption != "before_register")
+    monkeypatch.setattr(HTTPGateway, "task", original)
+    Reader.fail_discovery = True
+    enable(client)
+    second = run(env, tmp_path, 5)
+    assert len(second["receipts"]) == 1 and Reader.downloads == [1] and spool.counts() == {"done": 1}, (second, spool.counts())
+    with app.state.store.db() as db:
+        assert db.execute("SELECT count(*) FROM collection_task_events WHERE action='registered'").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM collection_task_receipts").fetchone()[0] == 1
+
+
 def test_foreign_receipt_blocks_cursor_until_corrected(env, tmp_path, monkeypatch):
     from omnisignal.workbench.collector_pipeline import HTTPGateway
     app, client, _ = env
@@ -111,6 +149,67 @@ def test_foreign_receipt_blocks_cursor_until_corrected(env, tmp_path, monkeypatc
     recovered = run(env, tmp_path)
     assert recovered['status'] == 'ok' and len(recovered['receipts']) == 1
     assert Reader.downloads == [1]
+
+
+@pytest.mark.parametrize('code,scope', [
+    ('source_http_error','project'), ('image_http_403','image'), ('image_http_404','image'),
+    ('access_denied','source'), ('source_access_or_validation_failure','source')])
+def test_proven_preupload_failure_survives_restart_without_replaying(env,tmp_path,monkeypatch,code,scope):
+    import sqlite3
+    app, client, _ = env
+    Reader.images_per_project = 1
+    original = Reader.image
+    def image_or_failure(reader,candidate):
+        if candidate['url'].endswith('test1.png'):
+            Reader.downloads.append(1)
+            raise SourceFailure(code)
+        return original(reader,candidate)
+    monkeypatch.setattr(Reader,'image',image_or_failure)
+    enable(client);run(env,tmp_path)
+    enable(client);result=run(env,tmp_path)
+    with sqlite3.connect(tmp_path/'spool'/'spool.sqlite3') as db:
+        row=db.execute("select state,error,preupload_hold from jobs where error=?",(code,)).fetchone()
+        assert row[:2]==('blocked',code)
+        assert json.loads(row[2])['scope']==scope
+    assert Reader.downloads.count(1)==1
+    with app.state.store.db() as db:
+        count=db.execute('select count(*) from collection_task_receipts').fetchone()[0]
+        assert count==(0 if scope=='source' else 1)
+    if scope=='source':
+        assert result['error']=='preupload_hold_'+code and Reader.instances[-1].request_count==0
+
+
+@pytest.mark.parametrize('overwrite',[{'ever_upload_started':True},{'receipt':{}},
+    {'generation':0},{'task_id':'other'},{'status':'reconciling'},{'ever_upload_started':None}])
+def test_ambiguous_outcome_cannot_quarantine(tmp_path,overwrite):
+    from omnisignal.workbench.collector_spool import Spool
+    spool=Spool(tmp_path/'proof')
+    spool.enqueue('id','zcool',{})
+    spool.update('id',state='blocked',error='source_http_error')
+    with spool.db() as db:
+        row=dict(db.execute('select * from jobs').fetchone())
+    proof=dict(task_id='id',generation=1,status='failed',ever_upload_started=False,receipt=None)
+    assert spool.preupload_hold('zcool',row,{**proof,**overwrite}) is None
+
+
+def test_operator_skip_survives_restart_only_at_same_generation(tmp_path):
+    from omnisignal.workbench.collector_spool import Spool
+    spool=Spool(tmp_path/'proof')
+    spool.enqueue('id','zcool',{})
+    spool.update('id',state='blocked',error='access_denied')
+    def load(current):
+        with current.db() as db:
+            return dict(db.execute('select * from jobs').fetchone())
+    proof=dict(task_id='id',generation=1,status='failed',ever_upload_started=False,receipt=None)
+    original=load(spool)
+    assert spool.preupload_hold('zcool',original,{**proof,'ever_upload_started':True},skip_denial_scope='image') is None
+    assert spool.preupload_hold('zcool',original,proof)['scope']=='source'
+    assert spool.preupload_hold('zcool',load(spool),proof,skip_denial_scope='image')['scope']=='image'
+    restarted=Spool(tmp_path/'proof')
+    row=load(restarted)
+    assert row['state']=='blocked' and row['error']=='access_denied'
+    assert restarted.preupload_hold('zcool',row,proof)['disposition']=='operator_skip_image'
+    assert restarted.preupload_hold('zcool',row,{**proof,'generation':2})['scope']=='source'
 
 def test_lost_report_recovers_durable_receipts_without_redownload(env,tmp_path,monkeypatch):
     app,client,clock=env;enable(client)

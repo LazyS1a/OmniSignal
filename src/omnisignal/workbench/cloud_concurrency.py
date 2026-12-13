@@ -149,6 +149,7 @@ class Session:
     imported: int = 0
     projects: int = 0
     discovery_partial: bool = False
+    discovery_counts: dict = field(default_factory=dict)
     staged: list = field(default_factory=list)
     result: dict | None = None
     done: threading.Event = field(default_factory=threading.Event)
@@ -191,7 +192,7 @@ class Session:
         # unresolved access/identity/spool error admit new discovery.
         pending = executor._journal(pending_only=True)
         if pending:
-            return {'finish': True, 'status': 'partial', 'reason': 'recovery_pending'}
+            return {'finish': True, 'status': 'partial', 'reason': outcome['drain'].get('wait_reason') or 'recovery_pending'}
         if self.discovered or self.recover_only:
             rejected = any(r['state'] == 'rejected' for rows in outcome['records'].values() for r in rows)
             return {'finish': True, 'status': 'partial' if rejected or self.discovery_partial else 'ok',
@@ -223,9 +224,11 @@ class Session:
                     continue
                 seen.add(identity)
                 if _recent(store, _refresh_key(self.plan['id'], identity), 86400):
+                    self.discovery_counts['recent'] = self.discovery_counts.get('recent', 0) + 1
                     continue
                 retry = ProjectRetry(store, identity)
                 if retry.deferred:
+                    self.discovery_counts['backoff'] = self.discovery_counts.get('backoff', 0) + 1
                     unresolved = True
                     self.discovery_partial = True
                     continue
@@ -244,8 +247,10 @@ class Session:
                     self.staged.append(staged)
                     self.imported += staged['imported']
                     self.projects += 1
-                except ValueError:
-                    retry.fail('article_parse')
+                except ValueError as error:
+                    reason = str(error) if str(error) in ProjectRetry.REASONS else 'article_parse'
+                    retry.fail(reason)
+                    self.discovery_counts[reason] = self.discovery_counts.get(reason, 0) + 1
                     unresolved = True
                     self.discovery_partial = True
             if bounded:
@@ -369,11 +374,13 @@ class CloudDispatcher:
         try:
             return session.execute() if phase == 'execute' else session.discover()
         except FetchError as error:
-            from .collection import ERRORS
-            code = error.code if error.code in ERRORS or error.code in _BLOCKED else 'source_fetch_error'
+            from .collection import public_fetch_reason
+            code = error.code if error.code in _BLOCKED else public_fetch_reason(error.code,'source_fetch_error')
             return {'finish': True, 'status': 'partial' if session.imported else 'failed', 'reason': code}
-        except Exception:
-            return {'finish': True, 'status': 'partial' if session.imported else 'failed', 'reason': 'stage_error'}
+        except Exception as error:
+            # Never persist raw exception messages, URLs or payloads.
+            return {'finish': True, 'status': 'partial' if session.imported else 'failed', 'reason': 'stage_error',
+                    'diagnostic': {'phase': phase, 'type': type(error).__name__[:64]}}
 
     def _completed(self, session, future):
         with _ADMISSION, self.lock:
@@ -392,13 +399,21 @@ class CloudDispatcher:
                     'quality_rejections': '部分图片未通过质量检查，拒绝证据已保留。',
                     'discovery_partial': '部分项目未完成发现，已有候选已持久化。',
                     'stage_error': '来源阶段未完成，已保留检查点供恢复。'}.get(reason, explain(reason))
+                diagnostic = outcome.get('diagnostic')
+                if reason == 'discovery_partial' and session.discovery_counts:
+                    counts = ', '.join(f'{code}={count}' for code, count in sorted(session.discovery_counts.items()))
+                    message += f' 本轮记录：{counts}。'
+                if diagnostic:
+                    stage = '项目发现' if diagnostic['phase']=='discover' else '图片处理'
+                    message = f"{stage}阶段异常（{diagnostic['type']}），已保留检查点。"
                 self.store.finish_run(session.plan['id'], session.run_id, status, message, session.imported)
                 with self.store.db() as db:
                     prior = _read(db, session.source)
                 failures = min(10, prior.get('failures', 0) + 1) if status != 'ok' else 0
                 delay = min(3600, 60 * 2 ** max(0, failures - 1)) if failures else 0
                 state = _save(self.store, session.source, phase='blocked' if reason in _BLOCKED else 'idle',
-                    queued=False, failures=failures, last_reason=reason, last_status=status,
+                    queued=False, failures=failures, last_reason=reason, last_status=status, last_diagnostic=diagnostic,
+                    discovery_counts=dict(session.discovery_counts),
                     retry_at=self.store.clock() + delay, imported=session.imported,
                     pending_candidates=_pending_count(self.store, session.plan['id']))
                 session.result = {'run_id': session.run_id, 'status': status, 'reason': message, 'reason_code': reason,

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import uuid
 
+from .image_storage import image_path as stored_image_path
 from .store import Conflict, asset_from_row, encode, require
 from . import project_cases
 from .filesystem_paths import sha256_file
@@ -139,7 +140,7 @@ def _cheap_publication_marker(root):
 def _asset_file(store, asset):
     name = asset.get('image_file', '')
     require(isinstance(name, str) and name and Path(name).name == name, 'project_image_path_invalid')
-    path = store.images / name
+    path = stored_image_path(store.images, name)
     require(path.is_file() and not path.is_symlink(), 'project_image_missing')
     return path
 
@@ -212,8 +213,8 @@ def check(store, db, snapshot, *, policy=None, publication_root=None):
         fail('P4','prerequisite_evidence_incomplete',True)
     else:
         try:
-            publication = _signed_inventory(root,recipient,asset_ids=set(assets))
             marker = _cheap_publication_marker(root)
+            publication = _signed_inventory(root,recipient,asset_ids=set(assets))
             for aid,asset in assets.items():
                 bound = publication['members'].get(aid)
                 require(asset is not None and bound is not None and bound['case']['revision']==asset['revision']
@@ -268,7 +269,43 @@ def evaluate(store, case_id, expected_revision, actor, *, policy=None, publicati
             return record(db,result,actor=actor,at=datetime.fromtimestamp(store.clock(),timezone.utc).isoformat())
 
 
-def state(db, case_id, *, store=None, policy=None):
+def recheck_next(store, *, policy=None, publication_root=None):
+    """Existing editorial worker, one case per pass. A poison case cannot monopolize the cursor."""
+    from .library_publication import target_root
+    key = 'case_qualification_scan_cursor'
+    with store.db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        cursor = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+        case = db.execute('SELECT id, revision FROM project_cases WHERE id>? ORDER BY id LIMIT 1',
+                          (cursor[0] if cursor else '',)).fetchone()
+        if case is None:
+            case = db.execute('SELECT id, revision FROM project_cases ORDER BY id LIMIT 1').fetchone()
+        if case is None:
+            return
+        db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)', (key,case['id']))
+    case_id, revision = case['id'], case['revision']
+    root = target_root(store,policy,publication_root)
+    with store.db() as db:
+        db.execute('BEGIN')
+        row = db.execute('SELECT document FROM case_qualification_state WHERE case_id=? AND scope=?',
+                         (case_id,SCOPE)).fetchone()
+        prior = json.loads(row[0]) if row else None
+        if (prior and prior['rule_version'] == RULE_VERSION and prior['policy_hash'] == digest(policy)
+                and prior['publication_root'] == str(root) and prior['binding_hash'] == digest(inputs(db,case_id))):
+            if prior['qualified']:
+                if state(db,case_id,store=store,policy=policy,publication_root=publication_root)['qualified']:
+                    return
+            elif any(prior['gates'][gate]['status'] != 'passed' for gate in ('P0','P1','P2','P3')):
+                if 'project_image_missing_or_changed' not in prior['gates']['P0']['reasons']:
+                    return
+            else:
+                from .publishing import current_publication_latest
+                if not current_publication_latest(root) and prior.get('publication_marker') == _cheap_publication_marker(root):
+                    return
+    return evaluate(store,case_id,revision,'system:case-qualification',policy=policy,publication_root=publication_root)
+
+
+def state(db, case_id, *, store=None, policy=None, publication_root=None):
     row=db.execute('SELECT * FROM case_qualification_state WHERE case_id=? AND scope=?',(case_id,SCOPE)).fetchone()
     if row is None:return {'status':'unknown','qualified':None,'reason':'qualification_not_checked'}
     result=json.loads(row['document'])
@@ -277,7 +314,7 @@ def state(db, case_id, *, store=None, policy=None):
     if result['qualified'] and store is not None:
         try:
             from .library_publication import target_root
-            require(str(target_root(store,policy))==result['publication_root'],'project_target_changed')
+            require(str(target_root(store,policy,publication_root))==result['publication_root'],'project_target_changed')
             require(digest(policy)==result['policy_hash'],'project_policy_changed')
             require(_cheap_publication_marker(result['publication_root'])==result['publication_marker'],'project_release_changed')
             require(bool(result.get('publication_proof_files')),'project_release_proof_missing')
