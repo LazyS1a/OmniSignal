@@ -6,6 +6,10 @@ def initialize(db):
     from .retrieval import index_version
 
     for sql in (
+        """CREATE TABLE IF NOT EXISTS em_supplements(asset TEXT PRIMARY KEY, revision INTEGER NOT NULL,
+            job TEXT NOT NULL UNIQUE, digest TEXT NOT NULL)""",
+        """CREATE TRIGGER IF NOT EXISTS em_supplement_removed AFTER DELETE ON inspiration_decisions BEGIN
+            DELETE FROM em_supplements WHERE asset=OLD.asset_id; END""",
         """CREATE TABLE IF NOT EXISTS em_events(id INTEGER PRIMARY KEY, kind TEXT NOT NULL,
             ref TEXT NOT NULL, revision INTEGER NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP)""",
         """CREATE TABLE IF NOT EXISTS em_processed(event INTEGER, lane TEXT, reason TEXT, job TEXT,

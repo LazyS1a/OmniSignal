@@ -26,7 +26,8 @@ def readiness(db, store, analysis, worker_enabled):
     # analysis ID or a completed image call alone is insufficient.
     cards = db.execute(
         """SELECT i.asset_id FROM inspiration_decisions i
-        JOIN analysis_details d ON d.job_id=json_extract(i.card,'$.job_id')
+        LEFT JOIN em_supplements s ON s.asset=i.asset_id
+        JOIN analysis_details d ON d.job_id=coalesce(json_extract(i.card,'$.job_id'),s.job)
         WHERE i.action!='archive'"""
     )
     return {

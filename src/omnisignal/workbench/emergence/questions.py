@@ -42,7 +42,7 @@ def reopen(db, lane, asset):
             db.execute("UPDATE em_questions SET answer=NULL WHERE id=?", (row["id"],))
 
 
-_GENERAL = tokens("图片 画面 作品 对比 不同 相同 一张 更多 出现 可见 是否 参考 包装 设计 视觉 主体 需要 示例 能够 效果")
+_GENERAL = tokens("图片 画面 作品 对比 不同 相同 一张 更多 出现 可见 是否 参考 包装 设计 视觉 主体 需要 示例 能够 效果 清晰 颜色")
 
 
 def overlap(question, item, origin):

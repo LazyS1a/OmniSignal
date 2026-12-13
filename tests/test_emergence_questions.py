@@ -257,3 +257,45 @@ def test_question_service_is_read_only_and_lanes_stay_separate(system, tmp_path,
         monkeypatch.setenv("OMNISIGNAL_EMERGENCE_DESKTOP_READ", "false")
         assert not client.get(path).json()["items"]
         assert len(provider.calls) == 2
+
+
+def test_generic_colour_and_sharpness_alone_do_not_wake():
+    assert not questions.overlap({"missing": "清晰的颜色变化"},
+                                 {"observations": [{"text": "清晰的图案与文字颜色"}]},
+                                 {"observations": {}})
+
+
+def test_legacy_card_needs_explicit_current_supplement(tmp_path, monkeypatch):
+    from omnisignal.workbench.emergence.inputs import material
+    from omnisignal.workbench.emergence.supplements import approve
+    from omnisignal.workbench.store import Conflict, Store
+    import pytest
+
+    monkeypatch.setenv("OMNISIGNAL_WORKBENCH_MODEL_DAILY_REQUEST_LIMIT", "20")
+    store = Store(tmp_path / "trial")
+    asset = store.import_asset({"title": "测试包装", "source_url": "https://example.invalid/test"}, image(1))
+    aid = asset["id"]
+    design = {key: {"text": text, "kind": "visual_observation" if index < 5 else "analysis_inference"}
+              for index, (key, text) in enumerate(envelope()["result"]["design"].items())}
+    asset = store.review(aid, {"expected_revision": 1, "status": "accepted", "kind": "reference",
+                              "permissions": {"analysis": "allowed", "display": "allowed", "export": "unknown"},
+                              "permission_note": "自制测试", "reviewed_analysis": {
+                                  "summary_zh": "绿色包装", "design": design}}, "editor", "admin")
+    *_, task, _ = completed((store, asset))
+    with store.db() as db:
+        assert material(db, aid) is None
+        digest = db.execute("SELECT details_sha256 FROM analysis_jobs WHERE id=?", (task["id"],)).fetchone()[0]
+    args = store, aid, asset["revision"], task["id"]
+    with pytest.raises(Conflict):
+        approve(*args, "0" * 64, actor="test")
+    assert approve(*args, digest, actor="test")
+    assert not approve(*args, digest, actor="test")
+    assert store.asset(aid)["reviewed_analysis"] == asset["reviewed_analysis"]
+    with store.db() as db:
+        assert material(db, aid)["binding"]["job"] == task["id"]
+        db.execute("UPDATE analysis_details SET document='{}'")
+        assert material(db, aid) is None
+    remove(store, asset)
+    with store.db() as db:
+        assert not db.execute("SELECT * FROM em_supplements").fetchall()
+        assert material(db, aid) is None

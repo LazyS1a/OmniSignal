@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from .. import inspiration_methods as index
+from .supplements import supplement
 from ..publication_use import existing_basis
 
 
@@ -20,8 +21,10 @@ def material(db, asset_id):
     if not pair:
         return None
     asset, card = pair
+    card = supplement(db, asset, card)
     if (
-        not card["job_id"]
+        not card
+        or not card["job_id"]
         or not card["observations"]
         or any(o["id"].startswith("review.") for o in card["observations"])
     ):
