@@ -268,12 +268,15 @@ class Qwen:
             and setting("TEXT_AUTHORIZED", "false") == "true"
         )
 
+    def _system_prompt(self, payload):
+        return {DISCOVERY_VERSION: DISCOVERY_PROMPT, REVISIT_VERSION: REVISIT_PROMPT}.get(
+            prompt_version(payload), PROMPT
+        )
+
     def run(self, payload, request_id):
         if not self.ready:
             raise ProviderError("capability_unavailable")
-        prompt = {DISCOVERY_VERSION: DISCOVERY_PROMPT, REVISIT_VERSION: REVISIT_PROMPT}.get(
-            prompt_version(payload), PROMPT
-        )
+        prompt = self._system_prompt(payload)
         body = {
             "model": self.config.model,
             "max_tokens": self.config.max_tokens,
@@ -325,7 +328,9 @@ class Qwen:
             if choice.get("finish_reason") not in {None, "stop"} or choice["message"].get("refusal"):
                 return "", receipt  # Same failure path as a malformed response; retain usage.
             return choice["message"]["content"], receipt
-        except httpx.RequestError:
-            raise ProviderError("awaiting_provider_confirmation", True) from None
+        except httpx.RequestError as exc:
+            error = ProviderError("awaiting_provider_confirmation", True)
+            error.transport_kind = type(exc).__name__
+            raise error from None
         except (AttributeError, TypeError, ValueError, IndexError, KeyError, RecursionError):
             raise ProviderError("invalid_provider_envelope") from None
