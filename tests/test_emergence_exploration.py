@@ -18,7 +18,7 @@ def sample():
     }
     data = {
         "question": {"ref": "o2.1", "text": "缺口能充当页码吗？", "missing": "缺口 重复"},
-        "idea": {"quote": "半圆形缺口", "bridge": "像翻页时的指槽", "move": "每页下移一个缺口",
+        "idea": {"cue": "半圆形缺口", "bridge": "像翻页时的指槽", "move": "每页下移一个缺口",
                  "test": "画四页缩略图", "failure": "顺序无法辨认"},
     }
     return snapshot, data
@@ -32,7 +32,7 @@ def test_speculation_is_never_a_method(sample):
     assert result["candidates"] == []
 
 
-@pytest.mark.parametrize("bad", [{"quote": "三条平行线"}, {"test": ""}, {"failure": None},
+@pytest.mark.parametrize("bad", [{"cue": "三条平行线"}, {"test": ""}, {"failure": None},
                                  {"move": "在角落放小标记"}, {"bridge": "https://example.org"}])
 def test_keep_question_even_when_idea_is_unusable(sample, bad):
     snapshot, data = sample
@@ -45,9 +45,9 @@ def test_keep_question_even_when_idea_is_unusable(sample, bad):
 def test_counterexample_must_link_to_new_work(sample):
     snapshot, _ = sample
     snapshot["prompt"]["trigger"] = "revisit"
-    review = dict(ref="o2.1", quote="半圆形缺口", verdict="challenge", reason="重复后也可能像装订孔")
+    review = dict(ref="o2.1", cue="半圆形缺口", verdict="challenge", reason="重复后也可能像装订孔")
     assert parse(json.dumps(review), snapshot)["verdict"] == "challenge"
-    for bad in [dict(ref="o1.1", quote="三条平行线"), dict(verdict="confirmed")]:
+    for bad in [dict(ref="o1.1", cue="三条平行线"), dict(verdict="confirmed")]:
         with pytest.raises(ValueError):
             parse(json.dumps({**review, **bad}), snapshot)
 
@@ -98,3 +98,13 @@ def test_skip_uncertain_compare_and_orphaned_ask_without_replay():
 def test_authorization_failure_stops_day_only():
     assert slot([dict(phase="ask", state="provider_http_403", started=0)], 7200) is None
     assert slot([], 0) == 1
+
+def test_grounded_excerpt_comes_from_source_and_ignores_invented_modifiers(sample):
+    snapshot, data = sample
+    data["idea"]["cue"] = "发光的半圆形缺口"
+    result = parse(json.dumps(data), snapshot)
+    assert result["idea"]["quote"] == snapshot["observations"]["o2.1"]["text"]
+    assert "发光" not in json.dumps(result, ensure_ascii=False)
+    data["idea"]["cue"] = "发光的画面"
+    snapshot["observations"]["o2.1"]["text"] += "的画面"
+    assert parse(json.dumps(data), snapshot)["idea"] is None
